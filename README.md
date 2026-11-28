@@ -6,6 +6,11 @@ operation requires a touch within 30 seconds and seeds SHAKE256 with fresh
 randomness from the device's TRNG. The app signs messages of 1–4,096 bytes
 using the Falcon format `FALCON_SIG_PADDED`.
 
+Version 2 adds the Get timings command (`0x0d`) for measuring key generation
+and signing on the TKey. It also uses a yellow LED to indicate that startup
+key generation is in progress. The app version identifies the device app's
+protocol revision. Both versions 1 and 2 use Falcon-512.
+
 Falcon-512 is classified in **NIST post-quantum security category 1**,
 which uses AES-128 key search as its reference. [NIST NCCoE comparison of post-quantum signature schemes](https://csrc.nist.gov/csrc/media/Presentations/2024/panel-nccoe-interoperability-and-performance/images-media/panel-nccoe-interoperability-and-performance-pqc2024.pdf)
 
@@ -19,11 +24,6 @@ needs a side-channel review before production use.
 ## Physical TKey results
 
 The hardware test on November 28, 2026 used Falcon-512 in app version 2.
-
-Version 2 adds the Get timings command (`0x0d`) for measuring key generation
-and signing on the TKey. It also uses a yellow LED to indicate that startup
-key generation is in progress. The app version identifies the device app's
-protocol revision. Both versions 1 and 2 use Falcon-512.
 
 | Measurement | Value |
 | --- | --- |
