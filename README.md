@@ -57,12 +57,12 @@ Connect the TKey in loader mode and run:
 make load-tkey
 ```
 
-The target builds the app and host client if needed, then loads the app and
-checks that it is ready. The default serial port is
-`/dev/cu.usbmodem1101`; select another port with `PORT`:
+The target builds the app and host client if needed, then detects the TKey,
+loads the app and checks that it is ready. If multiple TKeys are connected,
+select the port explicitly with `PORT`:
 
 ```sh
-make load-tkey PORT=/dev/cu.usbmodem1201
+make load-tkey PORT=/dev/cu.usbmodem2101
 ```
 
 ### Sign messages on a physical TKey
@@ -72,12 +72,14 @@ Build `build/tkey-falcon-signer.bin` using [Build](#build). Build the host clien
 
 ```sh
 make hardware-client TKEYCLIENT_DIR=/path/to/tkeyclient
-echo "abc" | ./build/falcon-sign -port /dev/cu.usbmodem1101 -
+echo "abc" | ./build/falcon-sign -port /dev/cu.usbmodem1101 -- -
 ```
 
-The `-` argument reads the message from standard input and writes its
-signature to `stdin.sig`. The signature covers the trailing newline added by
-`echo`. Use `printf %s abc` as the input command to sign exactly three bytes.
+The final `-` argument reads the message from standard input and writes its
+signature to `stdin.sig`. The `--` separates options from the input filename,
+which is `-` for standard input. The signature covers the trailing newline
+added by `echo`. Use `printf %s abc` as the input command to sign exactly
+three bytes.
 
 To sign files, pass their names:
 

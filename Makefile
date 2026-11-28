@@ -25,7 +25,7 @@ help:
 	  '  all             Build the physical TKey app (default).' \
 	  '  build-tkey      Build build/tkey-falcon-signer.bin for a physical TKey.' \
 	  '  hardware-client Build build/falcon-sign, the host signing client.' \
-	  '  load-tkey       Load the built app onto a TKey (PORT defaults to /dev/cu.usbmodem1101).' \
+	  '  load-tkey       Load the built app onto the detected TKey (override with PORT=...).' \
 	  '  test-hardware   Run the signing and verification test on a physical TKey.' \
 	  '  build-qemu      Build the Falcon test ELF for QEMU.' \
 	  '  run-qemu        Build and run the Falcon tests in QEMU.' \
@@ -85,7 +85,7 @@ build/rv32-test.elf: build/tests/rv32-start.o build/tests/rv32-falcon.o \
 
 GO ?= go
 TKEYCLIENT_DIR ?= ../../tmp_falcon/tkeyclient
-PORT ?= /dev/cu.usbmodem1101
+PORT ?=
 
 .PHONY: load-tkey test-hardware hardware-client
 load-tkey: build-tkey hardware-client
