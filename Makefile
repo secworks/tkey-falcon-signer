@@ -1,5 +1,6 @@
 CC = clang
 OBJCOPY ?= llvm-objcopy
+-include config.mk
 LIBDIR ?= ../tkey-libs
 
 FALCON := vendor/fixed-point-c
@@ -21,6 +22,17 @@ build-tkey: build/app.bin
 build/%.o: %.c
 	@mkdir -p $(@D)
 	$(CC) $(DEVICE_FLAGS) -MMD -MP -c $< -o $@
+
+# Check the SDK before compiling app sources, including with parallel make.
+.PHONY: check-tkey-headers
+build/signer/main.o build/signer/app_proto.o: | check-tkey-headers
+check-tkey-headers:
+	@test -f "$(LIBDIR)/include/tkey/io.h" && \
+	  test -f "$(LIBDIR)/monocypher/monocypher-ed25519.h" || { \
+	    printf '%s\n' "Required tkey-libs headers are missing from '$(LIBDIR)'." \
+	      "Set LIBDIR to a built tkey-libs checkout in config.mk or on the make command line." >&2; \
+	    exit 1; \
+	  }
 
 build/app.elf: $(DEVICE_OBJ) signer/app.lds $(LIBDIR)/libcrt0.a $(LIBDIR)/libcommon.a $(LIBDIR)/libmonocypher.a
 	$(CC) $(TARGET) -fuse-ld=lld -nostdlib -Wl,--gc-sections,-Map,build/app.map \

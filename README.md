@@ -117,6 +117,14 @@ make -C /path/to/tkey-libs
 make build-tkey LIBDIR=/path/to/tkey-libs
 ```
 
+Plain `make` looks for `tkey-libs` at `../tkey-libs`. If your SDK lives
+elsewhere, create a local `config.mk` in the repository root so that
+`make clean && make` uses it:
+
+```makefile
+LIBDIR = /path/to/tkey-libs
+```
+
 `build-tkey` is the default target and produces `build/app.bin`. The measured app image is
 **87,344 bytes (about 85.3 KiB)**. Check the size after rebuilding with
 `wc -c build/app.bin`. Falcon keys depend on the app image because
