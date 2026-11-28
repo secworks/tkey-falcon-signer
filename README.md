@@ -6,6 +6,11 @@ operation requires a touch within 30 seconds and seeds SHAKE256 with fresh
 randomness from the device's TRNG. The app signs messages of 1–4,096 bytes
 using the Falcon format `FALCON_SIG_PADDED`.
 
+Falcon-512 is classified in **NIST post-quantum security category 1**,
+which uses AES-128 key search as its reference. This classification applies
+to the algorithm. The TKey port's side-channel resistance has yet to be
+evaluated. [NIST NCCoE comparison of post-quantum signature schemes](https://csrc.nist.gov/csrc/media/Presentations/2024/panel-nccoe-interoperability-and-performance/images-media/panel-nccoe-interoperability-and-performance-pqc2024.pdf)
+
 ## Build
 
 The build requires Clang with RV32 support for `_BitInt(128)`, LLD, LLVM
