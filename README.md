@@ -56,8 +56,12 @@ Build `build/app.bin` using [Build](#build). Build the host client with Go
 
 ```sh
 make hardware-client TKEYCLIENT_DIR=/path/to/tkeyclient
-./build/falcon-sign -port /dev/cu.usbmodem1101 message.txt another.bin
+echo 'Hello from TKey' > message.txt
+echo 'A second message' > another.txt
+./build/falcon-sign -port /dev/cu.usbmodem1101 message.txt another.txt
 ```
+
+The signatures cover the trailing newline that `echo` writes to each file.
 
 Pass one or more files, each containing 1–4,096 bytes. The client signs
 the file bytes in order using the same TKey session and key pair. Touch
