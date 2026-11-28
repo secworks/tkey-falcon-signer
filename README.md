@@ -55,19 +55,40 @@ To load the device app from your own client, use
 
 ## Build
 
+### Physical TKey
+
 The build requires Clang with RV32 support for `_BitInt(128)`, LLD, LLVM
 objcopy, and a built copy of [tkey-libs](https://github.com/tillitis/tkey-libs)
 with CDC support. Use the same LLVM version for the library and the app.
 
 ```sh
 make -C /path/to/tkey-libs
-make LIBDIR=/path/to/tkey-libs
+make build-tkey LIBDIR=/path/to/tkey-libs
 ```
 
-The build produces `build/app.bin`. The measured app image is
+`build-tkey` is the default target and produces `build/app.bin`. The measured app image is
 **87,344 bytes (about 85.3 KiB)**. Check the size after rebuilding with
 `wc -c build/app.bin`. Falcon keys depend on the app image because
 the TKey uses the image measurement to derive the CDI.
+
+### QEMU
+
+The project supports running the Falcon-512 cryptographic tests in
+`qemu-system-riscv32` on the generic `virt` board with hardware division
+disabled. The test ELF uses its own startup code. The physical TKey app
+uses `tkey-libs` startup code and the TKey serial protocol.
+
+```sh
+make build-qemu LIBDIR=/path/to/tkey-libs
+make run-qemu LIBDIR=/path/to/tkey-libs
+```
+
+`build-qemu` produces `build/rv32-test.elf`. `run-qemu` builds it if needed
+and starts QEMU. `make test-rv32` is an alias for `make run-qemu`. The test
+generates three keys, signs messages of 1, 128, and 4,096 bytes, and checks
+that the original messages pass verification and the modified messages fail.
+A successful run exits with status 0. Use the hardware test to exercise
+the TKey's touch sensor, TRNG, and serial protocol.
 
 ## Protocol
 
@@ -111,13 +132,6 @@ returns the frame header at byte 0 and the response code at byte 1.
 - Verify the original message bytes with Falcon-512 and `FALCON_SIG_PADDED`.
 
 ## Porting and verification
-
-`make test-rv32 LIBDIR=/path/to/tkey-libs` runs the Falcon code in
-`qemu-system-riscv32` with hardware division disabled. The test generates
-three keys, signs messages of 1, 128, and 4,096 bytes, and checks that the
-original messages pass verification and the modified messages fail. The test
-uses QEMU's virtual board. Testing the TKey's touch sensor, TRNG, and serial
-protocol requires a physical device.
 
 The app uses the 64.64 fixed-point code with Clang's 128-bit integer type.
 The compact FFT table reconstructs the original Falcon-512 root constants

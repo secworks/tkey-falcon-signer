@@ -13,8 +13,10 @@ DEVICE_FLAGS := $(TARGET) -std=gnu99 -Oz -ffreestanding -fno-strict-aliasing \
   -ffunction-sections -fdata-sections -Wall -Werror=implicit-function-declaration \
   -DFALCON_FPR_MODE=2 -DFALCON_TKEY -Icompat -I$(FALCON) -I$(LIBDIR)/include -I$(LIBDIR)
 
-.PHONY: all clean
-all: build/app.bin
+.PHONY: all build-tkey clean
+all: build-tkey
+
+build-tkey: build/app.bin
 
 build/%.o: %.c
 	@mkdir -p $(@D)
@@ -34,8 +36,12 @@ clean:
 
 QEMU ?= qemu-system-riscv32
 
-.PHONY: test-rv32
-test-rv32: build/rv32-test.elf
+.PHONY: build-qemu run-qemu test-rv32
+build-qemu: build/rv32-test.elf
+
+test-rv32: run-qemu
+
+run-qemu: build/rv32-test.elf
 	$(QEMU) -machine virt -cpu rv32,m=false,zmmul=true -bios none -display none \
 	  -serial stdio -monitor none -kernel $<
 
