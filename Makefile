@@ -30,4 +30,43 @@ build/app.bin: build/app.elf
 clean:
 	rm -rf build
 
--include $(DEVICE_OBJ:.o=.d)
+-include $(DEVICE_OBJ:.o=.d) build/tests/rv32-falcon.d
+
+QEMU ?= qemu-system-riscv32
+
+.PHONY: test-rv32
+test-rv32: build/rv32-test.elf
+	$(QEMU) -machine virt -cpu rv32,m=false,zmmul=true -bios none -display none \
+	  -serial stdio -monitor none -kernel $<
+
+build/tests/rv32-start.o: tests/rv32-start.S
+	@mkdir -p $(@D)
+	$(CC) $(TARGET) -c $< -o $@
+
+build/rv32-test.elf: build/tests/rv32-start.o build/tests/rv32-falcon.o \
+    $(filter-out build/signer/%,$(DEVICE_OBJ)) $(LIBDIR)/libcommon.a
+	$(CC) $(TARGET) -fuse-ld=lld -nostdlib -Wl,--gc-sections,-Ttext=0x80000000 \
+	  -L $(LIBDIR) $(filter %.o,$^) -lcommon -o $@
+
+GO ?= go
+TKEYCLIENT_DIR ?= ../../tmp_falcon/tkeyclient
+PORT ?=
+
+.PHONY: test-hardware hardware-client
+test-hardware: build/verify-hardware hardware-client
+	@test -s build/app.bin || { printf "%s\n" "Build build/app.bin before running the hardware test."; exit 1; }
+	./build/hardware-test -port "$(PORT)"
+
+hardware-client:
+	@mkdir -p build
+	cp tests/hardware/go.mod build/hardware.mod
+	cd tests/hardware && GOWORK=off $(GO) mod edit -modfile=../../build/hardware.mod \
+	  -replace=github.com/tillitis/tkeyclient="$(abspath $(TKEYCLIENT_DIR))"
+	cd tests/hardware && GOWORK=off $(GO) build -mod=mod -modfile=../../build/hardware.mod \
+	  -o ../../build/hardware-test .
+
+build/verify-hardware: tests/verify-hardware.c $(FALCON_SRC) $(NTRUGEN_SRC) \
+    $(wildcard $(FALCON)/*.h $(FALCON)/ntrugen/src/*.h)
+	@mkdir -p $(@D)
+	$(CC) -std=gnu99 -O2 -fno-strict-aliasing -DFALCON_FPR_MODE=2 -I$(FALCON) \
+	  $(filter %.c,$^) -o $@

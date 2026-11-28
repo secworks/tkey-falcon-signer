@@ -1,0 +1,215 @@
+// Command hardwaretest loads the Falcon device app and checks one signature.
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+
+	"github.com/tillitis/tkeyclient"
+)
+
+const (
+	publicKeySize = 1 + 512*14/8
+	signatureSize = 666
+)
+
+type command struct {
+	code byte
+	size tkeyclient.CmdLen
+}
+
+func (c command) Code() byte                    { return c.code }
+func (c command) CmdLen() tkeyclient.CmdLen     { return c.size }
+func (c command) Endpoint() tkeyclient.Endpoint { return tkeyclient.DestApp }
+func (c command) String() string                { return fmt.Sprintf("Falcon command 0x%02x", c.code) }
+
+type session struct {
+	device *tkeyclient.TillitisKey
+	id     int
+}
+
+func (s *session) send(code byte, size tkeyclient.CmdLen, data []byte) error {
+	s.id = (s.id + 1) % 4
+	frame, err := tkeyclient.NewFrameBuf(command{code, size}, s.id)
+	if err != nil {
+		return err
+	}
+	if len(data) > len(frame)-2 {
+		return fmt.Errorf("payload too large for command %#x", code)
+	}
+	copy(frame[2:], data)
+	return s.device.Write(frame)
+}
+
+func (s *session) read(code byte, size tkeyclient.CmdLen) ([]byte, error) {
+	frame, _, err := s.device.ReadFrame(command{code, size}, s.id)
+	if err != nil {
+		return nil, err
+	}
+	return frame[2:], nil
+}
+
+func (s *session) status(code byte) error {
+	payload, err := s.read(code, tkeyclient.CmdLen4)
+	if err != nil {
+		return err
+	}
+	if payload[0] != 0 {
+		return fmt.Errorf("command response %#x returned status %d", code, payload[0])
+	}
+	return nil
+}
+
+func (s *session) readChunks(code byte, size int, hasStatus bool) ([]byte, error) {
+	result := make([]byte, 0, size)
+	for len(result) < size {
+		chunk, err := s.read(code, tkeyclient.CmdLen128)
+		if err != nil {
+			return nil, err
+		}
+		if hasStatus {
+			if chunk[0] != 0 {
+				return nil, fmt.Errorf("signing returned status %d", chunk[0])
+			}
+			chunk = chunk[1:]
+		}
+		remaining := size - len(result)
+		if len(chunk) > remaining {
+			for _, padding := range chunk[remaining:] {
+				if padding != 0 {
+					return nil, fmt.Errorf("nonzero padding in response %#x", code)
+				}
+			}
+			chunk = chunk[:remaining]
+		}
+		result = append(result, chunk...)
+	}
+	return result, nil
+}
+
+func (s *session) timings() (uint32, uint32, error) {
+	if err := s.send(0x0d, tkeyclient.CmdLen1, nil); err != nil {
+		return 0, 0, err
+	}
+	data, err := s.read(0x0e, tkeyclient.CmdLen32)
+	if err != nil {
+		return 0, 0, err
+	}
+	return binary.LittleEndian.Uint32(data[:4]), binary.LittleEndian.Uint32(data[4:8]), nil
+}
+
+func run(port, app, verifier string) error {
+	tkeyclient.SilenceLogging()
+	device := tkeyclient.New()
+	if err := device.Connect(port, tkeyclient.NoRemoteClose()); err != nil {
+		return fmt.Errorf("open TKey: %w", err)
+	}
+	defer device.Close()
+
+	firmwareActive, err := device.FirmwareActive()
+	if err != nil {
+		return fmt.Errorf("probe TKey firmware: %w", err)
+	}
+	if firmwareActive {
+		log.Print("Loading the Falcon app onto the TKey")
+		if err := device.LoadAppFromFile(app, nil); err != nil {
+			return fmt.Errorf("load Falcon app: %w", err)
+		}
+		log.Print("Falcon app loaded and started. The LED is yellow during key generation")
+	} else {
+		log.Print("An app is already running on the TKey. Checking the Falcon app version")
+	}
+	device.SetReadTimeoutNoErr(120)
+	s := session{device: device}
+	if err := s.send(0x09, tkeyclient.CmdLen1, nil); err != nil {
+		return fmt.Errorf("request app identity: %w", err)
+	}
+	identity, err := s.read(0x0a, tkeyclient.CmdLen32)
+	if err != nil {
+		return fmt.Errorf("read app identity: %w", err)
+	}
+	if string(identity[:8]) != "tk1 flcn" || binary.LittleEndian.Uint32(identity[8:12]) != 2 {
+		return fmt.Errorf("unexpected app identity %q version %d; reconnect the TKey to load build/app.bin", identity[:8], binary.LittleEndian.Uint32(identity[8:12]))
+	}
+	log.Print("Falcon app ready (flcn version 2)")
+	keygenMS, _, err := s.timings()
+	if err != nil {
+		return fmt.Errorf("read key generation time: %w", err)
+	}
+	if firmwareActive {
+		fmt.Printf("Key pair generated on the TKey: %d ms\n", keygenMS)
+	} else {
+		fmt.Printf("Key generation at app startup: %d ms\n", keygenMS)
+	}
+
+	if err := s.send(0x01, tkeyclient.CmdLen1, nil); err != nil {
+		return fmt.Errorf("request public key: %w", err)
+	}
+	publicKey, err := s.readChunks(0x02, publicKeySize, false)
+	if err != nil {
+		return fmt.Errorf("read public key: %w", err)
+	}
+
+	fmt.Printf("Public key (%d bytes, hex): %x\n", len(publicKey), publicKey)
+
+	// More than one data frame, with a partial final frame.
+	message := bytes.Repeat([]byte("Tillitis TKey Falcon-512 hardware test\n"), 7)
+	var messageSize [4]byte
+	binary.LittleEndian.PutUint32(messageSize[:], uint32(len(message)))
+	if err := s.send(0x03, tkeyclient.CmdLen32, messageSize[:]); err != nil {
+		return fmt.Errorf("send message size: %w", err)
+	}
+	if err := s.status(0x04); err != nil {
+		return fmt.Errorf("acknowledge message size: %w", err)
+	}
+	for remaining := message; len(remaining) != 0; {
+		count := min(127, len(remaining))
+		if err := s.send(0x05, tkeyclient.CmdLen128, remaining[:count]); err != nil {
+			return fmt.Errorf("send message block: %w", err)
+		}
+		if err := s.status(0x06); err != nil {
+			return fmt.Errorf("acknowledge message block: %w", err)
+		}
+		remaining = remaining[count:]
+	}
+
+	if err := s.send(0x07, tkeyclient.CmdLen1, nil); err != nil {
+		return fmt.Errorf("request signature: %w", err)
+	}
+	log.Print("Touch the TKey when the LED flashes green")
+	signature, err := s.readChunks(0x08, signatureSize, true)
+	if err != nil {
+		return fmt.Errorf("read signature: %w", err)
+	}
+
+	_, signingMS, err := s.timings()
+	if err != nil {
+		return fmt.Errorf("read signing time: %w", err)
+	}
+	fmt.Printf("Signing on the TKey: %d ms\n", signingMS)
+	fmt.Printf("Signature (%d bytes, hex): %x\n", len(signature), signature)
+
+	verify := exec.Command(verifier)
+	verify.Stdin = bytes.NewReader(bytes.Join([][]byte{publicKey, signature, message}, nil))
+	verify.Stdout = os.Stdout
+	verify.Stderr = os.Stderr
+	if err := verify.Run(); err != nil {
+		return fmt.Errorf("host verification: %w", err)
+	}
+	return nil
+}
+
+func main() {
+	port := flag.String("port", "", "TKey serial port")
+	app := flag.String("app", "build/app.bin", "Falcon device app image")
+	verifier := flag.String("verifier", "build/verify-hardware", "host verification executable")
+	flag.Parse()
+	if err := run(*port, *app, *verifier); err != nil {
+		log.Fatal(err)
+	}
+}
