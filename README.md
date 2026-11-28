@@ -20,6 +20,11 @@ needs a side-channel review before production use.
 
 The hardware test on November 28, 2026 used Falcon-512 in app version 2.
 
+Version 2 adds the Get timings command (`0x0d`) for measuring key generation
+and signing on the TKey. It also uses a yellow LED to indicate that startup
+key generation is in progress. The app version identifies the device app's
+protocol revision. Both versions 1 and 2 use Falcon-512.
+
 | Measurement | Value |
 | --- | --- |
 | Public key | 897 bytes |
@@ -75,11 +80,6 @@ The app uses the TKey Framing Protocol and the same command codes as the
 Tillitis signers. Firmware probes receive a NOK response. The app name
 consists of `tk1 ` and `flcn`, followed by version `2` as a 32-bit
 little-endian integer.
-
-Version 2 adds the Get timings command (`0x0d`) for measuring key generation
-and signing on the TKey. It also uses a yellow LED to indicate that startup
-key generation is in progress. The app version identifies the device app's
-protocol revision. Both versions 1 and 2 use Falcon-512.
 
 | Command | Code | Frame size | Response |
 | --- | --- | --- | --- |
