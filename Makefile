@@ -61,15 +61,15 @@ PORT ?=
 .PHONY: test-hardware hardware-client
 test-hardware: build/verify-hardware hardware-client
 	@test -s build/app.bin || { printf "%s\n" "Build build/app.bin before running the hardware test."; exit 1; }
-	./build/hardware-test -port "$(PORT)"
+	./build/falcon-sign -self-test -port "$(PORT)"
 
 hardware-client:
 	@mkdir -p build
-	cp tests/hardware/go.mod build/hardware.mod
-	cd tests/hardware && GOWORK=off $(GO) mod edit -modfile=../../build/hardware.mod \
+	cp client/go.mod build/client.mod
+	cd client && GOWORK=off $(GO) mod edit -modfile=../build/client.mod \
 	  -replace=github.com/tillitis/tkeyclient="$(abspath $(TKEYCLIENT_DIR))"
-	cd tests/hardware && GOWORK=off $(GO) build -mod=mod -modfile=../../build/hardware.mod \
-	  -o ../../build/hardware-test .
+	cd client && GOWORK=off $(GO) build -mod=mod -modfile=../build/client.mod \
+	  -o ../build/falcon-sign .
 
 build/verify-hardware: tests/verify-hardware.c $(FALCON_SRC) $(NTRUGEN_SRC) \
     $(wildcard $(FALCON)/*.h $(FALCON)/ntrugen/src/*.h)

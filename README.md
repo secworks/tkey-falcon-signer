@@ -49,6 +49,29 @@ message hashing and Falcon computation after the touch.
 
 ## Usage
 
+### Sign files on a physical TKey
+
+Build `build/app.bin` using [Build](#build). Build the host client with Go
+1.23 or later and run it from a terminal with access to the serial port.
+
+```sh
+make hardware-client TKEYCLIENT_DIR=/path/to/tkeyclient
+./build/falcon-sign -port /dev/cu.usbmodem1101 message.txt another.bin
+```
+
+Pass one or more files, each containing 1–4,096 bytes. The client signs
+the file bytes in order using the same TKey session and key pair. Touch
+the TKey each time the LED flashes green. The client writes a raw Falcon-512
+signature next to each input file, with `.sig` appended to its name, and
+saves the raw public key in `falcon-public.key`. Use `-public-key PATH`
+to choose a different key file. Existing signatures are protected from
+overwrite. An existing public key file must match the TKey key.
+
+The client loads the device app if the TKey is in loader mode. It can also
+reuse the compatible app already running on the TKey.
+
+### Run the hardware self-test
+
 The hardware test uses `build/app.bin`. If you need to build it, see
 [Build](#build). Use Go 1.23 or later as required by the local
 `tkeyclient` version, and run the test from a terminal with read and write

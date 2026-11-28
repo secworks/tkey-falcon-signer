@@ -1,4 +1,4 @@
-// Command hardwaretest loads the Falcon device app and checks one signature.
+// Command falcon-sign signs files on a Tillitis TKey or runs a hardware self-test.
 package main
 
 import (
@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -14,8 +15,9 @@ import (
 )
 
 const (
-	publicKeySize = 1 + 512*14/8
-	signatureSize = 666
+	publicKeySize  = 1 + 512*14/8
+	signatureSize  = 666
+	maxMessageSize = 4096
 )
 
 type command struct {
@@ -29,8 +31,11 @@ func (c command) Endpoint() tkeyclient.Endpoint { return tkeyclient.DestApp }
 func (c command) String() string                { return fmt.Sprintf("Falcon command 0x%02x", c.code) }
 
 type session struct {
-	device *tkeyclient.TillitisKey
-	id     int
+	device interface {
+		Write([]byte) error
+		ReadFrame(tkeyclient.Cmd, int) ([]byte, tkeyclient.FramingHdr, error)
+	}
+	id int
 }
 
 func (s *session) send(code byte, size tkeyclient.CmdLen, data []byte) error {
@@ -103,7 +108,7 @@ func (s *session) timings() (uint32, uint32, error) {
 	return binary.LittleEndian.Uint32(data[:4]), binary.LittleEndian.Uint32(data[4:8]), nil
 }
 
-func run(port, app, verifier string) error {
+func run(port, app string, use func(*session, []byte) error) error {
 	tkeyclient.SilenceLogging()
 	device := tkeyclient.New()
 	if err := device.Connect(port, tkeyclient.NoRemoteClose()); err != nil {
@@ -155,36 +160,52 @@ func run(port, app, verifier string) error {
 		return fmt.Errorf("read public key: %w", err)
 	}
 
-	fmt.Printf("Public key (%d bytes, hex): %x\n", len(publicKey), publicKey)
+	return use(&s, publicKey)
+}
 
-	// More than one data frame, with a partial final frame.
-	message := bytes.Repeat([]byte("Tillitis TKey Falcon-512 hardware test\n"), 7)
+func (s *session) sign(message []byte) ([]byte, error) {
+	if len(message) < 1 || len(message) > maxMessageSize {
+		return nil, fmt.Errorf("message must contain 1 to %d bytes", maxMessageSize)
+	}
+
 	var messageSize [4]byte
 	binary.LittleEndian.PutUint32(messageSize[:], uint32(len(message)))
 	if err := s.send(0x03, tkeyclient.CmdLen32, messageSize[:]); err != nil {
-		return fmt.Errorf("send message size: %w", err)
+		return nil, fmt.Errorf("send message size: %w", err)
 	}
 	if err := s.status(0x04); err != nil {
-		return fmt.Errorf("acknowledge message size: %w", err)
+		return nil, fmt.Errorf("acknowledge message size: %w", err)
 	}
 	for remaining := message; len(remaining) != 0; {
 		count := min(127, len(remaining))
 		if err := s.send(0x05, tkeyclient.CmdLen128, remaining[:count]); err != nil {
-			return fmt.Errorf("send message block: %w", err)
+			return nil, fmt.Errorf("send message block: %w", err)
 		}
 		if err := s.status(0x06); err != nil {
-			return fmt.Errorf("acknowledge message block: %w", err)
+			return nil, fmt.Errorf("acknowledge message block: %w", err)
 		}
 		remaining = remaining[count:]
 	}
 
 	if err := s.send(0x07, tkeyclient.CmdLen1, nil); err != nil {
-		return fmt.Errorf("request signature: %w", err)
+		return nil, fmt.Errorf("request signature: %w", err)
 	}
 	log.Print("Touch the TKey when the LED flashes green")
 	signature, err := s.readChunks(0x08, signatureSize, true)
 	if err != nil {
-		return fmt.Errorf("read signature: %w", err)
+		return nil, fmt.Errorf("read signature: %w", err)
+	}
+
+	return signature, nil
+}
+
+func selfTest(s *session, publicKey []byte, verifier string) error {
+	fmt.Printf("Public key (%d bytes, hex): %x\n", len(publicKey), publicKey)
+	// More than one data frame, with a partial final frame.
+	message := bytes.Repeat([]byte("Tillitis TKey Falcon-512 hardware test\n"), 7)
+	signature, err := s.sign(message)
+	if err != nil {
+		return err
 	}
 
 	_, signingMS, err := s.timings()
@@ -204,12 +225,105 @@ func run(port, app, verifier string) error {
 	return nil
 }
 
+// Read only enough data to detect an oversized input file.
+func readMessage(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return io.ReadAll(io.LimitReader(file, maxMessageSize+1))
+}
+
+// Save the public key once. Allow a repeat run only if the key matches.
+func savePublicKey(path string, key []byte) error {
+	err := writeNew(path, key)
+	if !os.IsExist(err) {
+		return err
+	}
+	existing, err := readMessage(path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(existing, key) {
+		return fmt.Errorf("public key in %s differs from the TKey key", path)
+	}
+	return nil
+}
+
+// Use exclusive creation so a repeated invocation never overwrites output.
+func writeNew(path string, data []byte) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return err
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
+}
+
+func signFiles(s *session, key []byte, publicKeyPath string, paths []string) error {
+	if err := savePublicKey(publicKeyPath, key); err != nil {
+		return fmt.Errorf("save public key: %w", err)
+	}
+	fmt.Printf("Public key: %s\n", publicKeyPath)
+	for _, path := range paths {
+		output := path + ".sig"
+		if _, err := os.Lstat(output); err == nil {
+			return fmt.Errorf("signature already exists: %s", output)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		message, err := readMessage(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", path, err)
+		}
+
+		log.Printf("Signing %s", path)
+		signature, err := s.sign(message)
+		if err != nil {
+			return fmt.Errorf("sign %s: %w", path, err)
+		}
+		if err := writeNew(output, signature); err != nil {
+			return fmt.Errorf("save signature: %w", err)
+		}
+		fmt.Printf("Signature: %s\n", output)
+	}
+	return nil
+}
+
 func main() {
 	port := flag.String("port", "", "TKey serial port")
 	app := flag.String("app", "build/app.bin", "Falcon device app image")
-	verifier := flag.String("verifier", "build/verify-hardware", "host verification executable")
+	publicKey := flag.String("public-key", "falcon-public.key", "file for the raw Falcon public key")
+	self := flag.Bool("self-test", false, "run the hardware self-test instead of signing files")
+	verifier := flag.String("verifier", "build/verify-hardware", "host verification executable for the self-test")
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: falcon-sign [options] file [file ...]")
+		fmt.Fprintln(flag.CommandLine.Output(), "       falcon-sign [options] -self-test")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
-	if err := run(*port, *app, *verifier); err != nil {
+	if *self == (flag.NArg() != 0) {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if err := run(*port, *app, func(s *session, key []byte) error {
+		if *self {
+			return selfTest(s, key, *verifier)
+		}
+		return signFiles(s, key, *publicKey, flag.Args())
+	}); err != nil {
 		log.Fatal(err)
 	}
 }
