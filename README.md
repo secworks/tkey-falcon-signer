@@ -1,10 +1,12 @@
 # tkey_falcon_signer
 
-A Tillitis TKey device app that signs with Falcon-512 from [fixed-point-c](https://github.com/fixed-point-fndsa/fixed-point-c).
-The app derives its key pair from the TKey's CDI at startup. Each signing
-operation requires a touch within 30 seconds and seeds SHAKE256 with fresh
-randomness from the device's TRNG. The app signs messages of 1–4,096 bytes
-using the Falcon format `FALCON_SIG_PADDED`.
+The repo contains a Tillitis TKey device app that signs with
+Falcon-512 from
+[fixed-point-c](https://github.com/fixed-point-fndsa/fixed-point-c).
+The app derives its key pair from the TKey's CDI at startup. Each
+signing operation requires a touch within 30 seconds and seeds
+SHAKE256 with fresh randomness from the device's TRNG. The app signs
+messages of 1–4,096 bytes using the Falcon format `FALCON_SIG_PADDED`.
 
 The project takes its message limit and commands from
 [tkey-device-signer](https://github.com/tillitis/tkey-device-signer), its device
@@ -26,10 +28,10 @@ memory limit and reserves at least 8 KiB for the stack.
 
 ## Status
 
-The Falcon-512 port runs on a physical TKey. The hardware test verified a
-signature generated after touch and confirmed that changing the message
-invalidated the signature. The port uses research prototype code and still
-needs a side-channel review before production use.
+The Falcon-512 port runs on a physical TKey. The hardware test
+verified a signature generated after touch and confirmed that changing
+the message invalidated the signature. The port uses research
+prototype code and should be considered experimental.
 
 ## Physical TKey results
 
