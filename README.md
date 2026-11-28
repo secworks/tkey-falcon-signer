@@ -1,4 +1,4 @@
-# tkey_falcon_signer
+# Tkey Falcon Signer
 
 The repo contains a Tillitis TKey device app that signs with
 Falcon-512 from
