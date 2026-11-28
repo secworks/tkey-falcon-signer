@@ -6,6 +6,13 @@ operation requires a touch within 30 seconds and seeds SHAKE256 with fresh
 randomness from the device's TRNG. The app signs messages of 1–4,096 bytes
 using the Falcon format `FALCON_SIG_PADDED`.
 
+The project takes its message limit and commands from
+[tkey-device-signer](https://github.com/tillitis/tkey-device-signer), its device
+app structure and multipart responses from
+[tkey-pq-device-signer at 4c769aa](https://github.com/tillitis/tkey-pq-device-signer/tree/4c769aa51657ff824397f289c347ae5eebfb646f),
+and its Falcon implementation from
+[fixed-point-c at ad1e5bf](https://github.com/fixed-point-fndsa/fixed-point-c/tree/ad1e5bf7714d53230ad457364db8a46a1b459c94).
+
 Falcon-512 is classified in **NIST post-quantum security category 1**,
 which uses AES-128 key search as its reference. [NIST NCCoE comparison of post-quantum signature schemes](https://csrc.nist.gov/csrc/media/Presentations/2024/panel-nccoe-interoperability-and-performance/images-media/panel-nccoe-interoperability-and-performance-pqc2024.pdf)
 
@@ -140,10 +147,3 @@ exactly. Key generation uses NTRUGEN with separate space for the polynomial
 messages and signing workspace. The Execution Monitor blocks instruction
 fetches from that region once key generation finishes. The linker checks the
 memory limit and reserves at least 8 KiB for the stack.
-
-The project takes its message limit and commands from
-[tkey-device-signer](https://github.com/tillitis/tkey-device-signer), its device
-app structure and multipart responses from
-[tkey-pq-device-signer at 4c769aa](https://github.com/tillitis/tkey-pq-device-signer/tree/4c769aa51657ff824397f289c347ae5eebfb646f),
-and its Falcon implementation from
-[fixed-point-c at ad1e5bf](https://github.com/fixed-point-fndsa/fixed-point-c/tree/ad1e5bf7714d53230ad457364db8a46a1b459c94).
