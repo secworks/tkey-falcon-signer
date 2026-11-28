@@ -7,9 +7,51 @@ randomness from the device's TRNG. The app signs messages of 1–4,096 bytes
 using the Falcon format `FALCON_SIG_PADDED`.
 
 Falcon-512 is classified in **NIST post-quantum security category 1**,
-which uses AES-128 key search as its reference. This classification applies
-to the algorithm. The TKey port's side-channel resistance has yet to be
-evaluated. [NIST NCCoE comparison of post-quantum signature schemes](https://csrc.nist.gov/csrc/media/Presentations/2024/panel-nccoe-interoperability-and-performance/images-media/panel-nccoe-interoperability-and-performance-pqc2024.pdf)
+which uses AES-128 key search as its reference. [NIST NCCoE comparison of post-quantum signature schemes](https://csrc.nist.gov/csrc/media/Presentations/2024/panel-nccoe-interoperability-and-performance/images-media/panel-nccoe-interoperability-and-performance-pqc2024.pdf)
+
+## Status
+
+The Falcon-512 port runs on a physical TKey. The hardware test verified a
+signature generated after touch and confirmed that changing the message
+invalidated the signature. The port uses research prototype code and still
+needs a side-channel review before production use.
+
+## Physical TKey results
+
+The hardware test on November 28, 2026 used Falcon-512 in app version 2.
+
+| Measurement | Value |
+| --- | --- |
+| Public key | 897 bytes |
+| Signature (`FALCON_SIG_PADDED`) | 666 bytes |
+| Key generation at app startup | 30,827 ms (about 30.8 s) |
+| Signing on the TKey | 14,179 ms (about 14.2 s) |
+
+The timings come from a single device measurement. Signing time includes
+message hashing and Falcon computation after the touch.
+
+## Usage
+
+The hardware test uses `build/app.bin`. If you need to build it, see
+[Build](#build). Use Go 1.23 or later as required by the local
+`tkeyclient` version, and run the test from a terminal with read and write
+access to the serial port. The test reuses a running Falcon app of the
+expected version. Unplug and reconnect the TKey to load a new app image.
+
+```sh
+make test-hardware PORT=/dev/cu.usbmodem1101 \
+  TKEYCLIENT_DIR=/Users/js/Projects/crypto/tmp_falcon/tkeyclient
+```
+
+The test reads the app identity and public key, then sends a message across
+multiple frames. The LED is yellow during key generation and blue when the app
+is ready. Touch the TKey when the LED flashes green. The test prints both
+timings and displays the public key and signature in hex. The host verifies
+the signature and checks that verification fails after changing the message.
+The first Go build may download client dependencies.
+
+To load the device app from your own client, use
+`tkeyclient.LoadAppFromFile` with the TKey in loader mode.
 
 ## Build
 
@@ -24,8 +66,7 @@ make LIBDIR=/path/to/tkey-libs
 
 The build produces `build/app.bin`. The version 2 app image is
 **87,344 bytes (about 85.3 KiB)**. Check the size after rebuilding with
-`wc -c build/app.bin`. Use `tkeyclient.LoadAppFromFile` to load the image
-onto a TKey in loader mode. Falcon keys depend on the app image because
+`wc -c build/app.bin`. Falcon keys depend on the app image because
 the TKey uses the image measurement to derive the CDI.
 
 ## Protocol
@@ -69,40 +110,6 @@ returns the frame header at byte 0 and the response code at byte 1.
   frame. Signing may take additional time after the touch.
 - Verify the original message bytes with Falcon-512 and `FALCON_SIG_PADDED`.
 
-## Test on a physical TKey
-
-Build the app image first. Use Go 1.23 or later as required by the local
-`tkeyclient` version, and run the test from a terminal with read and write
-access to the serial port. The test reuses a running Falcon app of the
-expected version. Unplug and reconnect the TKey to load a new app image.
-
-```sh
-make test-hardware PORT=/dev/cu.usbmodem1101 \
-  TKEYCLIENT_DIR=/Users/js/Projects/crypto/tmp_falcon/tkeyclient
-```
-
-The test reads the app identity and public key, then sends a message across
-multiple frames. The LED is yellow during key generation and blue when the app
-is ready. Touch the TKey when the LED flashes green. The test prints both
-timings and displays the public key and signature in hex. The host verifies
-the signature and checks that verification fails after changing the message.
-The first Go build may download client dependencies.
-
-## Physical TKey results
-
-The hardware test on November 28, 2026 used Falcon-512 in app version 2.
-
-| Measurement | Value |
-| --- | --- |
-| Public key | 897 bytes |
-| Signature (`FALCON_SIG_PADDED`) | 666 bytes |
-| Key generation at app startup | 30,827 ms (about 30.8 s) |
-| Signing on the TKey | 14,179 ms (about 14.2 s) |
-
-The timings come from a single device measurement. Signing time includes
-message hashing and Falcon computation after the touch. The host verified the
-signature and rejected it after changing one byte of the message.
-
 ## Porting and verification
 
 `make test-rv32 LIBDIR=/path/to/tkey-libs` runs the Falcon code in
@@ -126,5 +133,3 @@ app structure and multipart responses from
 [tkey-pq-device-signer at 4c769aa](https://github.com/tillitis/tkey-pq-device-signer/tree/4c769aa51657ff824397f289c347ae5eebfb646f),
 and its Falcon implementation from
 [fixed-point-c at ad1e5bf](https://github.com/fixed-point-fndsa/fixed-point-c/tree/ad1e5bf7714d53230ad457364db8a46a1b459c94).
-The fixed-point code is a research prototype. The port's side-channel
-properties need review before production use.
