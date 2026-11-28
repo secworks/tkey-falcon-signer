@@ -16,6 +16,14 @@ and its Falcon implementation from
 Falcon-512 is classified in **NIST post-quantum security category 1**,
 which uses AES-128 key search as its reference. [NIST NCCoE comparison of post-quantum signature schemes](https://csrc.nist.gov/csrc/media/Presentations/2024/panel-nccoe-interoperability-and-performance/images-media/panel-nccoe-interoperability-and-performance-pqc2024.pdf)
 
+The app uses the 64.64 fixed-point code with Clang's 128-bit integer type.
+The compact FFT table reconstructs the original Falcon-512 root constants
+exactly. Key generation uses NTRUGEN with separate space for the polynomial
+`G`. After startup, the app reuses the RAM that held the NTRUGEN code for
+messages and signing workspace. The Execution Monitor blocks instruction
+fetches from that region once key generation finishes. The linker checks the
+memory limit and reserves at least 8 KiB for the stack.
+
 ## Status
 
 The Falcon-512 port runs on a physical TKey. The hardware test verified a
@@ -137,13 +145,3 @@ returns the frame header at byte 0 and the response code at byte 1.
   truncate the result to exactly 666 bytes. On error, the app sends a single
   frame. Signing may take additional time after the touch.
 - Verify the original message bytes with Falcon-512 and `FALCON_SIG_PADDED`.
-
-## Porting and verification
-
-The app uses the 64.64 fixed-point code with Clang's 128-bit integer type.
-The compact FFT table reconstructs the original Falcon-512 root constants
-exactly. Key generation uses NTRUGEN with separate space for the polynomial
-`G`. After startup, the app reuses the RAM that held the NTRUGEN code for
-messages and signing workspace. The Execution Monitor blocks instruction
-fetches from that region once key generation finishes. The linker checks the
-memory limit and reserves at least 8 KiB for the stack.
