@@ -91,7 +91,7 @@ func TestSignFilesInOneSession(t *testing.T) {
 	}
 
 	s := session{device: &device}
-	if err := signFiles(&s, key, keyPath, files); err != nil {
+	if err := signInputs(&s, key, keyPath, files, nil); err != nil {
 		t.Fatal(err)
 	}
 	if device.next != len(device.script) || len(device.replies) != 0 {
@@ -108,8 +108,40 @@ func TestSignFilesInOneSession(t *testing.T) {
 	for i, path := range files {
 		checkFile(path+".sig", signatures[i])
 	}
-	if err := signFiles(&s, key, keyPath, files); err == nil {
+	if err := signInputs(&s, key, keyPath, files, nil); err == nil {
 		t.Fatal("expected an error for an existing signature")
 	}
 	checkFile(files[0]+".sig", signatures[0])
+}
+
+func TestSignStandardInput(t *testing.T) {
+	dir := t.TempDir()
+	previousDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(previousDir); err != nil {
+			t.Error(err)
+		}
+	})
+
+	message := []byte("abc\n")
+	signature := bytes.Repeat([]byte{1}, signatureSize)
+	device := scriptedDevice{t: t, script: signingExchanges(message, signature)}
+	s := session{device: &device}
+	key := bytes.Repeat([]byte{9}, publicKeySize)
+	if err := signInputs(&s, key, "falcon-public.key", []string{"-"}, bytes.NewReader(message)); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := os.ReadFile("stdin.sig")
+	if err != nil || !bytes.Equal(actual, signature) {
+		t.Fatalf("stdin.sig has wrong contents or a read error: %v", err)
+	}
+	if device.next != len(device.script) || len(device.replies) != 0 {
+		t.Fatal("client did not finish the exchange")
+	}
 }

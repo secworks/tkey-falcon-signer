@@ -272,27 +272,38 @@ func writeNew(path string, data []byte) error {
 	return closeErr
 }
 
-func signFiles(s *session, key []byte, publicKeyPath string, paths []string) error {
+func signInputs(s *session, key []byte, publicKeyPath string, paths []string, stdin io.Reader) error {
 	if err := savePublicKey(publicKeyPath, key); err != nil {
 		return fmt.Errorf("save public key: %w", err)
 	}
 	fmt.Printf("Public key: %s\n", publicKeyPath)
 	for _, path := range paths {
 		output := path + ".sig"
+		if path == "-" {
+			output = "stdin.sig"
+		}
 		if _, err := os.Lstat(output); err == nil {
 			return fmt.Errorf("signature already exists: %s", output)
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		message, err := readMessage(path)
+		input := path
+		var message []byte
+		var err error
+		if path == "-" {
+			input = "standard input"
+			message, err = io.ReadAll(io.LimitReader(stdin, maxMessageSize+1))
+		} else {
+			message, err = readMessage(path)
+		}
 		if err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
+			return fmt.Errorf("read %s: %w", input, err)
 		}
 
-		log.Printf("Signing %s", path)
+		log.Printf("Signing %s", input)
 		signature, err := s.sign(message)
 		if err != nil {
-			return fmt.Errorf("sign %s: %w", path, err)
+			return fmt.Errorf("sign %s: %w", input, err)
 		}
 		if err := writeNew(output, signature); err != nil {
 			return fmt.Errorf("save signature: %w", err)
@@ -309,8 +320,9 @@ func main() {
 	self := flag.Bool("self-test", false, "run the hardware self-test instead of signing files")
 	verifier := flag.String("verifier", "build/verify-hardware", "host verification executable for the self-test")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: falcon-sign [options] file [file ...]")
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: falcon-sign [options] INPUT [INPUT ...]")
 		fmt.Fprintln(flag.CommandLine.Output(), "       falcon-sign [options] -self-test")
+		fmt.Fprintln(flag.CommandLine.Output(), "Use - to sign standard input and write stdin.sig.")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -322,7 +334,7 @@ func main() {
 		if *self {
 			return selfTest(s, key, *verifier)
 		}
-		return signFiles(s, key, *publicKey, flag.Args())
+		return signInputs(s, key, *publicKey, flag.Args(), os.Stdin)
 	}); err != nil {
 		log.Fatal(err)
 	}
