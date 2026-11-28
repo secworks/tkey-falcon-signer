@@ -76,6 +76,11 @@ Tillitis signers. Firmware probes receive a NOK response. The app name
 consists of `tk1 ` and `flcn`, followed by version `2` as a 32-bit
 little-endian integer.
 
+Version 2 adds the Get timings command (`0x0d`) for measuring key generation
+and signing on the TKey. It also uses a yellow LED to indicate that startup
+key generation is in progress. The app version identifies the device app's
+protocol revision. Both versions 1 and 2 use Falcon-512.
+
 | Command | Code | Frame size | Response |
 | --- | --- | --- | --- |
 | Get public key | `0x01` | 1 byte | `0x02`, 897 bytes across eight 128-byte frames |
