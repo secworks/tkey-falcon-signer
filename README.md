@@ -6,12 +6,6 @@ operation requires a touch within 30 seconds and seeds SHAKE256 with fresh
 randomness from the device's TRNG. The app signs messages of 1–4,096 bytes
 using the Falcon format `FALCON_SIG_PADDED`.
 
-This repository contains version 2 of the `tkey_falcon_signer` device app.
-The app reports its own version in the Get name and version response
-(`0x0a`) under the name `tk1 flcn`. Version 2 adds the Get timings command
-(`0x0d`) and lights the LED yellow while generating the key pair at startup.
-Versions 1 and 2 both use Falcon-512.
-
 Falcon-512 is classified in **NIST post-quantum security category 1**,
 which uses AES-128 key search as its reference. [NIST NCCoE comparison of post-quantum signature schemes](https://csrc.nist.gov/csrc/media/Presentations/2024/panel-nccoe-interoperability-and-performance/images-media/panel-nccoe-interoperability-and-performance-pqc2024.pdf)
 
@@ -24,7 +18,7 @@ needs a side-channel review before production use.
 
 ## Physical TKey results
 
-The hardware test on November 28, 2026 used Falcon-512 in app version 2.
+The hardware test on November 28, 2026 used Falcon-512.
 
 | Measurement | Value |
 | --- | --- |
@@ -70,7 +64,7 @@ make -C /path/to/tkey-libs
 make LIBDIR=/path/to/tkey-libs
 ```
 
-The build produces `build/app.bin`. The version 2 app image is
+The build produces `build/app.bin`. The measured app image is
 **87,344 bytes (about 85.3 KiB)**. Check the size after rebuilding with
 `wc -c build/app.bin`. Falcon keys depend on the app image because
 the TKey uses the image measurement to derive the CDI.
@@ -79,8 +73,8 @@ the TKey uses the image measurement to derive the CDI.
 
 The app uses the TKey Framing Protocol and the same command codes as the
 Tillitis signers. Firmware probes receive a NOK response. The app name
-consists of `tk1 ` and `flcn`, followed by version `2` as a 32-bit
-little-endian integer.
+consists of `tk1 ` and `flcn`, followed by the app version as a
+32-bit little-endian integer.
 
 | Command | Code | Frame size | Response |
 | --- | --- | --- | --- |
