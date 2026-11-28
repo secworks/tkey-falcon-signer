@@ -49,9 +49,25 @@ message hashing and Falcon computation after the touch.
 
 ## Usage
 
+### Load the app onto a physical TKey
+
+Connect the TKey in loader mode and run:
+
+```sh
+make load-tkey
+```
+
+The target builds the app and host client if needed, then loads the app and
+checks that it is ready. The default serial port is
+`/dev/cu.usbmodem1101`; select another port with `PORT`:
+
+```sh
+make load-tkey PORT=/dev/cu.usbmodem1201
+```
+
 ### Sign messages on a physical TKey
 
-Build `build/app.bin` using [Build](#build). Build the host client with Go
+Build `build/tkey-falcon-signer.bin` using [Build](#build). Build the host client with Go
 1.23 or later and run it from a terminal with access to the serial port.
 
 ```sh
@@ -83,7 +99,7 @@ reuse the compatible app already running on the TKey.
 
 ### Run the hardware self-test
 
-The hardware test uses `build/app.bin`. If you need to build it, see
+The hardware test uses `build/tkey-falcon-signer.bin`. If you need to build it, see
 [Build](#build). Use Go 1.23 or later as required by the local
 `tkeyclient` version, and run the test from a terminal with read and write
 access to the serial port. The test reuses a running Falcon app of the
@@ -125,9 +141,9 @@ elsewhere, create a local `config.mk` in the repository root so that
 LIBDIR = /path/to/tkey-libs
 ```
 
-`build-tkey` is the default target and produces `build/app.bin`. The measured app image is
+`build-tkey` is the default target and produces `build/tkey-falcon-signer.bin`. The measured app image is
 **87,344 bytes (about 85.3 KiB)**. Check the size after rebuilding with
-`wc -c build/app.bin`. Falcon keys depend on the app image because
+`wc -c build/tkey-falcon-signer.bin`. Falcon keys depend on the app image because
 the TKey uses the image measurement to derive the CDI.
 
 ### QEMU

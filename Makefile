@@ -8,16 +8,33 @@ FALCON_SRC := $(addprefix $(FALCON)/,codec.c common.c falcon.c fft.c fpr.c rng.c
 NTRUGEN_SRC := $(addprefix $(FALCON)/ntrugen/src/,ng_falcon.c ng_fxp.c ng_gauss.c ng_mp31.c ng_ntru.c ng_poly.c ng_zint31.c)
 DEVICE_SRC := signer/main.c signer/app_proto.c compat/memmove.c compat/rv32.c $(FALCON_SRC) $(NTRUGEN_SRC)
 DEVICE_OBJ := $(DEVICE_SRC:%.c=build/%.o)
+APP_NAME := tkey-falcon-signer
 
 TARGET := --target=riscv32-unknown-none-elf -march=rv32iczmmul -mabi=ilp32 -mcmodel=medany -mno-relax
 DEVICE_FLAGS := $(TARGET) -std=gnu99 -Oz -ffreestanding -fno-strict-aliasing \
   -ffunction-sections -fdata-sections -Wall -Werror=implicit-function-declaration \
   -DFALCON_FPR_MODE=2 -DFALCON_TKEY -Icompat -I$(FALCON) -I$(LIBDIR)/include -I$(LIBDIR)
 
-.PHONY: all build-tkey clean
+.PHONY: all help build-tkey clean
 all: build-tkey
 
-build-tkey: build/app.bin
+help:
+	@printf '%s\n' \
+	  'Targets:' \
+	  '  help            Show this help.' \
+	  '  all             Build the physical TKey app (default).' \
+	  '  build-tkey      Build build/tkey-falcon-signer.bin for a physical TKey.' \
+	  '  hardware-client Build build/falcon-sign, the host signing client.' \
+	  '  load-tkey       Load the built app onto a TKey (PORT defaults to /dev/cu.usbmodem1101).' \
+	  '  test-hardware   Run the signing and verification test on a physical TKey.' \
+	  '  build-qemu      Build the Falcon test ELF for QEMU.' \
+	  '  run-qemu        Build and run the Falcon tests in QEMU.' \
+	  '  test-rv32       Alias for run-qemu.' \
+	  '  clean           Remove build artifacts.' \
+	  '' \
+	  'Options: LIBDIR=/path/to/tkey-libs, PORT=/dev/..., TKEYCLIENT_DIR=/path/to/tkeyclient'
+
+build-tkey: build/$(APP_NAME).bin
 
 build/%.o: %.c
 	@mkdir -p $(@D)
@@ -34,11 +51,11 @@ check-tkey-headers:
 	    exit 1; \
 	  }
 
-build/app.elf: $(DEVICE_OBJ) signer/app.lds $(LIBDIR)/libcrt0.a $(LIBDIR)/libcommon.a $(LIBDIR)/libmonocypher.a
+build/$(APP_NAME).elf: $(DEVICE_OBJ) signer/app.lds $(LIBDIR)/libcrt0.a $(LIBDIR)/libcommon.a $(LIBDIR)/libmonocypher.a
 	$(CC) $(TARGET) -fuse-ld=lld -nostdlib -Wl,--gc-sections,-Map,build/app.map \
 	  -T signer/app.lds -L $(LIBDIR) $(DEVICE_OBJ) -lcrt0 -lcommon -lmonocypher -o $@
 
-build/app.bin: build/app.elf
+build/$(APP_NAME).bin: build/$(APP_NAME).elf
 	$(OBJCOPY) -O binary $< $@
 
 clean:
@@ -68,11 +85,14 @@ build/rv32-test.elf: build/tests/rv32-start.o build/tests/rv32-falcon.o \
 
 GO ?= go
 TKEYCLIENT_DIR ?= ../../tmp_falcon/tkeyclient
-PORT ?=
+PORT ?= /dev/cu.usbmodem1101
 
-.PHONY: test-hardware hardware-client
+.PHONY: load-tkey test-hardware hardware-client
+load-tkey: build-tkey hardware-client
+	./build/falcon-sign -load-only -port "$(PORT)" -app build/$(APP_NAME).bin
+
 test-hardware: build/verify-hardware hardware-client
-	@test -s build/app.bin || { printf "%s\n" "Build build/app.bin before running the hardware test."; exit 1; }
+	@test -s build/$(APP_NAME).bin || { printf "%s\n" "Build build/$(APP_NAME).bin before running the hardware test."; exit 1; }
 	./build/falcon-sign -self-test -port "$(PORT)"
 
 hardware-client:

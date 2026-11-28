@@ -139,7 +139,7 @@ func run(port, app string, use func(*session, []byte) error) error {
 		return fmt.Errorf("read app identity: %w", err)
 	}
 	if string(identity[:8]) != "tk1 flcn" || binary.LittleEndian.Uint32(identity[8:12]) != 2 {
-		return fmt.Errorf("unexpected app identity %q version %d; reconnect the TKey to load build/app.bin", identity[:8], binary.LittleEndian.Uint32(identity[8:12]))
+		return fmt.Errorf("unexpected app identity %q version %d; reconnect the TKey to load build/tkey-falcon-signer.bin", identity[:8], binary.LittleEndian.Uint32(identity[8:12]))
 	}
 	log.Print("Falcon app ready (flcn version 2)")
 	keygenMS, _, err := s.timings()
@@ -315,22 +315,27 @@ func signInputs(s *session, key []byte, publicKeyPath string, paths []string, st
 
 func main() {
 	port := flag.String("port", "", "TKey serial port")
-	app := flag.String("app", "build/app.bin", "Falcon device app image")
+	app := flag.String("app", "build/tkey-falcon-signer.bin", "Falcon device app image")
 	publicKey := flag.String("public-key", "falcon-public.key", "file for the raw Falcon public key")
 	self := flag.Bool("self-test", false, "run the hardware self-test instead of signing files")
+	loadOnly := flag.Bool("load-only", false, "load or check the Falcon app, then exit")
 	verifier := flag.String("verifier", "build/verify-hardware", "host verification executable for the self-test")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: falcon-sign [options] INPUT [INPUT ...]")
 		fmt.Fprintln(flag.CommandLine.Output(), "       falcon-sign [options] -self-test")
+		fmt.Fprintln(flag.CommandLine.Output(), "       falcon-sign [options] -load-only")
 		fmt.Fprintln(flag.CommandLine.Output(), "Use - to sign standard input and write stdin.sig.")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *self == (flag.NArg() != 0) {
+	if (*self && *loadOnly) || (!*self && !*loadOnly && flag.NArg() == 0) || ((*self || *loadOnly) && flag.NArg() != 0) {
 		flag.Usage()
 		os.Exit(2)
 	}
 	if err := run(*port, *app, func(s *session, key []byte) error {
+		if *loadOnly {
+			return nil
+		}
 		if *self {
 			return selfTest(s, key, *verifier)
 		}
