@@ -51,15 +51,12 @@ message hashing and Falcon computation after the touch.
 
 ### Load the app onto a physical TKey
 
-Connect the TKey in loader mode and run:
+Connect the TKey in loader mode. The target detects a single connected TKey.
+If multiple TKeys are connected, select the port explicitly with `PORT`:
 
 ```sh
 make load-tkey
 ```
-
-The target builds the app and host client if needed, then detects the TKey,
-loads the app and checks that it is ready. If multiple TKeys are connected,
-select the port explicitly with `PORT`:
 
 ```sh
 make load-tkey PORT=/dev/cu.usbmodem2101
@@ -67,11 +64,10 @@ make load-tkey PORT=/dev/cu.usbmodem2101
 
 ### Sign messages on a physical TKey
 
-Build `build/tkey-falcon-signer.bin` using [Build](#build). Build the host client with Go
-1.23 or later and run it from a terminal with access to the serial port.
+Run the host client from a terminal with access to the TKey serial port. For
+standard input, run:
 
 ```sh
-make hardware-client TKEYCLIENT_DIR=/path/to/tkeyclient
 echo "abc" | ./build/falcon-sign -port /dev/cu.usbmodem1101 -- -
 ```
 
@@ -98,26 +94,6 @@ overwrite. An existing public key file must match the TKey key.
 Messages piped through standard input are also limited to 1–4,096 bytes.
 The client loads the device app if the TKey is in loader mode. It can also
 reuse the compatible app already running on the TKey.
-
-### Run the hardware self-test
-
-The hardware test uses `build/tkey-falcon-signer.bin`. If you need to build it, see
-[Build](#build). Use Go 1.23 or later as required by the local
-`tkeyclient` version, and run the test from a terminal with read and write
-access to the serial port. The test reuses a running Falcon app of the
-expected version. Unplug and reconnect the TKey to load a new app image.
-
-```sh
-make test-hardware PORT=/dev/cu.usbmodem1101 \
-  TKEYCLIENT_DIR=/Users/js/Projects/crypto/tmp_falcon/tkeyclient
-```
-
-The test reads the app identity and public key, then sends a message across
-multiple frames. The LED is yellow during key generation and blue when the app
-is ready. Touch the TKey when the LED flashes green. The test prints both
-timings and displays the public key and signature in hex. The host verifies
-the signature and checks that verification fails after changing the message.
-The first Go build may download client dependencies.
 
 To load the device app from your own client, use
 `tkeyclient.LoadAppFromFile` with the TKey in loader mode.
@@ -147,6 +123,36 @@ LIBDIR = /path/to/tkey-libs
 **87,344 bytes (about 85.3 KiB)**. Check the size after rebuilding with
 `wc -c build/tkey-falcon-signer.bin`. Falcon keys depend on the app image because
 the TKey uses the image measurement to derive the CDI.
+
+### Host client
+
+Build the signing client with Go 1.23 or later and a local `tkeyclient`
+checkout:
+
+```sh
+make hardware-client TKEYCLIENT_DIR=/path/to/tkeyclient
+```
+
+The `load-tkey` target builds the app and client if needed, then loads the app
+onto the detected TKey. Use `PORT=/dev/...` to select a port explicitly.
+
+## Hardware self-test
+
+Run the test from a terminal with read and write access to the serial port.
+It reuses a running Falcon app of the expected identity. The test reads the
+app identity and public key, then sends a message across multiple frames. The
+LED is yellow during key generation and blue when the app is ready. Touch the
+TKey when the LED flashes green. The test prints both timings and displays the
+public key and signature in hex. The host verifies the signature and checks
+that verification fails after changing the message.
+
+```sh
+make test-hardware PORT=/dev/cu.usbmodem1101 \
+  TKEYCLIENT_DIR=/path/to/tkeyclient
+```
+
+This target builds the host verifier and client if needed. The first Go build
+may download client dependencies.
 
 ### QEMU
 
