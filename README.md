@@ -64,32 +64,52 @@ make load-tkey PORT=/dev/cu.usbmodem2101
 
 ### Sign messages on a physical TKey
 
-Run the host client from a terminal with access to the TKey serial port. For
-standard input, run:
+Run the `sign` target from a terminal with access to the TKey serial port.
+Pass one or more filenames to sign:
 
 ```sh
-echo "abc" | ./build/falcon-sign -port /dev/cu.usbmodem1101 -- -
+make sign message.txt another.txt
 ```
 
-The final `-` argument reads the message from standard input and writes its
-signature to `stdin.sig`. The `--` separates options from the input filename,
-which is `-` for standard input. The signature covers the trailing newline
-added by `echo`. Use `printf %s abc` as the input command to sign exactly
-three bytes.
+To sign text piped from a command such as `echo`, run:
+
+```sh
+echo "abc" | make sign
+```
+
+Piped input is saved with its signature in `stdin.sig`. `echo` adds a trailing
+newline, which is part of the signed message. Use `printf %s abc | make sign`
+to sign exactly the three bytes `abc`. A single connected TKey is detected
+automatically; if multiple TKeys are connected, select one with
+`PORT=/dev/cu.usbmodem...`.
+
+By default, the public key and signatures are written as raw binary. To save
+both as lowercase hexadecimal text with a trailing newline, pass format flags:
+
+```sh
+echo "abc" | make sign SIGN_FLAGS="-public-key-format hex -signature-format hex"
+```
+
+The formats can be selected independently. Set
+`SIGN_FLAGS="-public-key-format hex"` or
+`SIGN_FLAGS="-signature-format hex"` to select only one. Hexadecimal public
+keys and signatures are text encodings; decode them before using tools that
+expect raw Falcon data.
 
 To sign files, pass their names:
 
 ```sh
-./build/falcon-sign -port /dev/cu.usbmodem1101 message.txt another.txt
+make sign message.txt another.txt
 ```
 
 Pass one or more files, each containing 1–4,096 bytes. The client signs
 the file bytes in order using the same TKey session and key pair. Touch
-the TKey each time the LED flashes green. The client writes a raw Falcon-512
+the TKey each time the LED flashes green. The client writes a Falcon-512
 signature next to each input file, with `.sig` appended to its name, and
-saves the raw public key in `falcon-public.key`. Use `-public-key PATH`
-to choose a different key file. Existing signatures are protected from
-overwrite. An existing public key file must match the TKey key.
+saves the public key in `falcon-public.key`. Both are raw binary by default;
+use the format flags above for hexadecimal text. Use `-public-key PATH` to
+choose a different key file. Existing signatures are protected from overwrite.
+An existing public key file must match the TKey key in the selected format.
 
 Messages piped through standard input are also limited to 1–4,096 bytes.
 The client loads the device app if the TKey is in loader mode. It can also
@@ -133,8 +153,9 @@ checkout:
 make hardware-client TKEYCLIENT_DIR=/path/to/tkeyclient
 ```
 
-The `load-tkey` target builds the app and client if needed, then loads the app
-onto the detected TKey. Use `PORT=/dev/...` to select a port explicitly.
+The `sign` and `load-tkey` targets build the app and client if needed. The
+`load-tkey` target then loads the app onto the detected TKey. Use
+`PORT=/dev/...` to select a port explicitly.
 
 ## Hardware self-test
 
@@ -147,9 +168,10 @@ public key and signature in hex. The host verifies the signature and checks
 that verification fails after changing the message.
 
 ```sh
-make test-hardware PORT=/dev/cu.usbmodem1101 \
-  TKEYCLIENT_DIR=/path/to/tkeyclient
+make test-hardware TKEYCLIENT_DIR=/path/to/tkeyclient
 ```
+
+If multiple TKeys are connected, select one with `PORT=/dev/cu.usbmodem...`.
 
 This target builds the host verifier and client if needed. The first Go build
 may download client dependencies.

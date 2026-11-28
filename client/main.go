@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
@@ -272,8 +273,26 @@ func writeNew(path string, data []byte) error {
 	return closeErr
 }
 
-func signInputs(s *session, key []byte, publicKeyPath string, paths []string, stdin io.Reader) error {
-	if err := savePublicKey(publicKeyPath, key); err != nil {
+func formatOutput(data []byte, format string) ([]byte, error) {
+	switch format {
+	case "raw":
+		return data, nil
+	case "hex":
+		text := make([]byte, hex.EncodedLen(len(data))+1)
+		hex.Encode(text[:len(text)-1], data)
+		text[len(text)-1] = '\n'
+		return text, nil
+	default:
+		return nil, fmt.Errorf("unsupported output format %q (use raw or hex)", format)
+	}
+}
+
+func signInputs(s *session, key []byte, publicKeyPath string, paths []string, stdin io.Reader, publicKeyFormat, signatureFormat string) error {
+	publicKeyData, err := formatOutput(key, publicKeyFormat)
+	if err != nil {
+		return fmt.Errorf("format public key: %w", err)
+	}
+	if err := savePublicKey(publicKeyPath, publicKeyData); err != nil {
 		return fmt.Errorf("save public key: %w", err)
 	}
 	fmt.Printf("Public key: %s\n", publicKeyPath)
@@ -305,7 +324,11 @@ func signInputs(s *session, key []byte, publicKeyPath string, paths []string, st
 		if err != nil {
 			return fmt.Errorf("sign %s: %w", input, err)
 		}
-		if err := writeNew(output, signature); err != nil {
+		signatureData, err := formatOutput(signature, signatureFormat)
+		if err != nil {
+			return fmt.Errorf("format signature: %w", err)
+		}
+		if err := writeNew(output, signatureData); err != nil {
 			return fmt.Errorf("save signature: %w", err)
 		}
 		fmt.Printf("Signature: %s\n", output)
@@ -317,6 +340,8 @@ func main() {
 	port := flag.String("port", "", "TKey serial port")
 	app := flag.String("app", "build/tkey-falcon-signer.bin", "Falcon device app image")
 	publicKey := flag.String("public-key", "falcon-public.key", "file for the raw Falcon public key")
+	publicKeyFormat := flag.String("public-key-format", "raw", "public key file format: raw or hex")
+	signatureFormat := flag.String("signature-format", "raw", "signature file format: raw or hex")
 	self := flag.Bool("self-test", false, "run the hardware self-test instead of signing files")
 	loadOnly := flag.Bool("load-only", false, "load or check the Falcon app, then exit")
 	verifier := flag.String("verifier", "build/verify-hardware", "host verification executable for the self-test")
@@ -332,6 +357,10 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	if !validOutputFormat(*publicKeyFormat) || !validOutputFormat(*signatureFormat) {
+		flag.Usage()
+		os.Exit(2)
+	}
 	if err := run(*port, *app, func(s *session, key []byte) error {
 		if *loadOnly {
 			return nil
@@ -339,8 +368,12 @@ func main() {
 		if *self {
 			return selfTest(s, key, *verifier)
 		}
-		return signInputs(s, key, *publicKey, flag.Args(), os.Stdin)
+		return signInputs(s, key, *publicKey, flag.Args(), os.Stdin, *publicKeyFormat, *signatureFormat)
 	}); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func validOutputFormat(format string) bool {
+	return format == "raw" || format == "hex"
 }

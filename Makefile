@@ -26,6 +26,7 @@ help:
 	  '  build-tkey      Build build/tkey-falcon-signer.bin for a physical TKey.' \
 	  '  hardware-client Build build/falcon-sign, the host signing client.' \
 	  '  load-tkey       Load the built app onto the detected TKey (override with PORT=...).' \
+	  '  sign INPUT...   Sign files, or piped stdin when no files are given.' \
 	  '  test-hardware   Run the signing and verification test on a physical TKey.' \
 	  '  build-qemu      Build the Falcon test ELF for QEMU.' \
 	  '  run-qemu        Build and run the Falcon tests in QEMU.' \
@@ -60,6 +61,7 @@ build/$(APP_NAME).bin: build/$(APP_NAME).elf
 
 clean:
 	rm -rf build
+	rm -f falcon-public.key stdin.sig
 
 -include $(DEVICE_OBJ:.o=.d) build/tests/rv32-falcon.d
 
@@ -86,10 +88,25 @@ build/rv32-test.elf: build/tests/rv32-start.o build/tests/rv32-falcon.o \
 GO ?= go
 TKEYCLIENT_DIR ?= ../../tmp_falcon/tkeyclient
 PORT ?=
+SIGN_FLAGS ?=
+SIGN_INPUTS := $(filter-out sign all help build-tkey build-qemu run-qemu test-rv32 load-tkey test-hardware hardware-client clean,$(MAKECMDGOALS))
 
-.PHONY: load-tkey test-hardware hardware-client
+.PHONY: load-tkey sign test-hardware hardware-client $(SIGN_INPUTS)
 load-tkey: build-tkey hardware-client
 	./build/falcon-sign -load-only -port "$(PORT)" -app build/$(APP_NAME).bin
+
+sign: build-tkey hardware-client
+	@if [ -n "$(strip $(SIGN_INPUTS))" ]; then \
+	  ./build/falcon-sign -port "$(PORT)" $(SIGN_FLAGS) $(SIGN_INPUTS); \
+	elif [ ! -t 0 ]; then \
+	  ./build/falcon-sign -port "$(PORT)" $(SIGN_FLAGS) -; \
+	else \
+	  printf '%s\n' 'Usage: make sign FILE [FILE ...]' '       echo "message" | make sign'; \
+	  exit 2; \
+	fi
+
+$(SIGN_INPUTS):
+	@:
 
 test-hardware: build/verify-hardware hardware-client
 	@test -s build/$(APP_NAME).bin || { printf "%s\n" "Build build/$(APP_NAME).bin before running the hardware test."; exit 1; }
