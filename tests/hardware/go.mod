@@ -1,4 +1,4 @@
-module tley_falcon_signer/hardwaretest
+module tkey_falcon_signer/hardwaretest
 
 go 1.23.0
 

@@ -1,4 +1,4 @@
-# tley_falcon_signer
+# tkey_falcon_signer
 
 A Tillitis TKey device app that signs with Falcon-512 from [fixed-point-c](https://github.com/fixed-point-fndsa/fixed-point-c).
 The app derives its key pair from the TKey's CDI at startup. Each signing
