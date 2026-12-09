@@ -36,4 +36,7 @@ void appreply_nok(struct frame_header hdr);
 // Reply with the payload length associated with rspcode.
 void appreply(struct frame_header hdr, enum appcmd rspcode, const uint8_t *buf);
 
+// Read one command frame and reply NOK to firmware probes.
+int read_command(struct frame_header *hdr, uint8_t *cmd);
+
 #endif

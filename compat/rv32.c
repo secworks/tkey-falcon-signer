@@ -40,16 +40,3 @@ uint64_t __lshrdi3(uint64_t value, int count) { return shift_right(value, count,
 uint64_t __ashrdi3(uint64_t value, int count) {
     return shift_right(value, count, 0 - (uint32_t)(value >> 63));
 }
-
-// Compute the remainder without a hardware divide instruction.
-uint32_t __umodsi3(uint32_t value, uint32_t divisor) {
-    uint32_t remainder = 0;
-    for (uint32_t i = 0; i < 32; i++) {
-        uint32_t carry = remainder >> 31;
-        remainder = (remainder << 1) | (value >> 31);
-        value <<= 1;
-        uint32_t subtract = carry | (uint32_t)(remainder >= divisor);
-        remainder -= divisor & (0 - subtract);
-    }
-    return remainder;
-}

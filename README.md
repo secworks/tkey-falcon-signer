@@ -1,52 +1,34 @@
 # Tkey Falcon Signer
 
-The repo contains a Tillitis TKey device app that signs with
-Falcon-512 from
+The Tillitis TKey device app uses Thomas Pornin's
+[fixed-point implementation](https://github.com/pornin/c-fn-dsa-fx32.64/tree/10e9c031bce4705965305bb7e5923f8cd8e286e5)
+for key generation and signing. The integration uses Falcon-512 message
+hashing and exports standard padded Falcon-512 signatures (666 bytes)
+and Falcon-512 public keys (897 bytes).
+It derives the key pair from the TKey's CDI at startup. Each signature
+requires a touch within 30 seconds and a fresh seed from the device TRNG.
+The app accepts raw messages of 1–4,096 bytes.
+
+After key generation, the app reuses its startup-only code and tables for
+the message buffer and signing workspace. The Execution Monitor blocks
+instruction fetches from that region. The RV32 build keeps the FFT roots
+needed for key generation up to degree 512. The linker reserves at least
+8 KiB for the stack.
+
+The earlier Falcon-512 implementation used
 [fixed-point-c](https://github.com/fixed-point-fndsa/fixed-point-c) by
-Daniel De Almeida Braga.  The app derives its key pair from the TKey's
-CDI at startup. Each signing operation requires a touch within 30
-seconds and seeds SHAKE256 with fresh randomness from the device's
-TRNG. The app signs messages of 1–4,096 bytes using the Falcon format
-`FALCON_SIG_PADDED`.
+Daniel De Almeida Braga. In a physical TKey benchmark of seven signings
+of a 128-byte message per implementation, median signing time dropped
+from 14.071 seconds to 6.339 seconds with Pornin's core, a 2.22× speedup.
+The device measured signing time without waiting for touch.
 
-The project takes its message limit and commands from
-[tkey-device-signer](https://github.com/tillitis/tkey-device-signer), its device
-app structure and multipart responses from
-[tkey-pq-device-signer at 4c769aa](https://github.com/tillitis/tkey-pq-device-signer/tree/4c769aa51657ff824397f289c347ae5eebfb646f),
-and its Falcon implementation from
-[fixed-point-c at ad1e5bf](https://github.com/fixed-point-fndsa/fixed-point-c/tree/ad1e5bf7714d53230ad457364db8a46a1b459c94).
-
-Falcon-512 is classified in **NIST post-quantum security category 1**,
-which uses AES-128 key search as its reference. [NIST NCCoE comparison of post-quantum signature schemes](https://csrc.nist.gov/csrc/media/Presentations/2024/panel-nccoe-interoperability-and-performance/images-media/panel-nccoe-interoperability-and-performance-pqc2024.pdf)
-
-The app uses the 64.64 fixed-point code with Clang's 128-bit integer type.
-The compact FFT table reconstructs the original Falcon-512 root constants
-exactly. Key generation uses NTRUGEN with separate space for the polynomial
-`G`. After startup, the app reuses the RAM that held the NTRUGEN code for
-messages and signing workspace. The Execution Monitor blocks instruction
-fetches from that region once key generation finishes. The linker checks the
-memory limit and reserves at least 8 KiB for the stack.
-
-## Status
-
-The Falcon-512 port runs on a physical TKey. The hardware test
-verified a signature generated after touch and confirmed that changing
-the message invalidated the signature. The port uses research
-prototype code and should be considered experimental.
-
-## Physical TKey results
-
-The hardware test on November 28, 2026 used Falcon-512.
-
-| Measurement | Value |
-| --- | --- |
-| Public key | 897 bytes |
-| Signature (`FALCON_SIG_PADDED`) | 666 bytes |
-| Key generation at app startup | 30,827 ms (about 30.8 s) |
-| Signing on the TKey | 14,179 ms (about 14.2 s) |
-
-The timings come from a single device measurement. Signing time includes
-message hashing and Falcon computation after the touch.
+In a separate end-to-end self-test of the regular app on a physical TKey,
+key generation took 18.528 seconds and signing took 6.475 seconds.
+The independent verifier was liboqs, using its
+[`Falcon-padded-512` implementation](https://openquantumsafe.org/liboqs/algorithms/sig/falcon).
+It verified the device signature with the exported public key and the
+original message, then rejected the same signature when one bit of the
+message was changed.
 
 ## Usage
 
@@ -95,7 +77,7 @@ The formats can be selected independently. Set
 `SIGN_FLAGS="-public-key-format hex"` or
 `SIGN_FLAGS="-signature-format hex"` to select only one. Hexadecimal public
 keys and signatures are text encodings; decode them before using tools that
-expect raw Falcon data.
+expect raw Falcon-512 data.
 
 To sign files, pass their names:
 
@@ -105,7 +87,7 @@ make sign message.txt another.txt
 
 Pass one or more files, each containing 1–4,096 bytes. The client signs
 the file bytes in order using the same TKey session and key pair. Touch
-the TKey each time the LED flashes green. The client writes a Falcon-512
+the TKey each time the LED flashes green. The client writes a padded Falcon-512
 signature next to each input file, with `.sig` appended to its name, and
 saves the public key in `falcon-public.key`. Both are raw binary by default;
 use the format flags above for hexadecimal text. Use `-public-key PATH` to
@@ -123,27 +105,30 @@ To load the device app from your own client, use
 
 ### Physical TKey
 
-The build requires Clang with RV32 support for `_BitInt(128)`, LLD, LLVM
+The build requires Clang with RV32 support, LLD, LLVM
 objcopy, and a built copy of [tkey-libs](https://github.com/tillitis/tkey-libs)
-with CDC support. Use the same LLVM version for the library and the app.
+with the legacy CDC I/O API. The device app build was verified against
+`tkey-libs` commit `a86ca6b`. Use the same LLVM version for the library
+and the app.
+
+From the repository root, clone and build the verified SDK revision:
 
 ```sh
-make -C /path/to/tkey-libs
-make build-tkey LIBDIR=/path/to/tkey-libs
+git clone https://github.com/tillitis/tkey-libs.git .deps/tkey-libs
+git -C .deps/tkey-libs checkout --detach a86ca6b4c9b24eedceb90c90b3a1ccdd9d59e44c
+make -C .deps/tkey-libs libcrt0.a libcommon.a libmonocypher.a
 ```
 
-Plain `make` looks for `tkey-libs` at `../tkey-libs`. If your SDK lives
-elsewhere, create a local `config.mk` in the repository root so that
-`make clean && make` uses it:
+Plain `make` looks for `tkey-libs` at `../tkey-libs`. To use the above
+checkout, set `LIBDIR = .deps/tkey-libs` in your local `config.mk`. If
+LLVM is outside your `PATH`, specify its `clang` as `CC` and its
+`llvm-objcopy` as `OBJCOPY`. Use the same `clang` for `CC` and `AS`
+when building the SDK. `make clean` preserves `.deps/`.
 
-```makefile
-LIBDIR = /path/to/tkey-libs
-```
-
-`build-tkey` is the default target and produces `build/tkey-falcon-signer.bin`. The measured app image is
-**87,344 bytes (about 85.3 KiB)**. Check the size after rebuilding with
-`wc -c build/tkey-falcon-signer.bin`. Falcon keys depend on the app image because
-the TKey uses the image measurement to derive the CDI.
+`build-tkey` is the default target and produces `build/tkey-falcon-signer.bin`.
+Check its size with `wc -c build/tkey-falcon-signer.bin`. The app's public
+key changes when the app image changes because the TKey uses the image
+measurement to derive the CDI.
 
 ### Host client
 
@@ -161,7 +146,9 @@ The `sign` and `load-tkey` targets build the app and client if needed. The
 ## Hardware self-test
 
 Run the test from a terminal with read and write access to the serial port.
-It reuses a running Falcon app of the expected identity. The test reads the
+The host verifier requires liboqs with `Falcon-padded-512` enabled, discoverable
+via `pkg-config`. Use `OQS_CFLAGS` and `OQS_LIBS` to select a local build.
+The client reuses a running Falcon app of the expected identity. The test reads the
 app identity and public key, then sends a message across multiple frames. The
 LED is yellow during key generation and blue when the app is ready. Touch the
 TKey when the LED flashes green. The test prints both timings and displays the
@@ -174,24 +161,46 @@ make test-hardware TKEYCLIENT_DIR=/path/to/tkeyclient
 
 If multiple TKeys are connected, select one with `PORT=/dev/cu.usbmodem...`.
 
-This target builds the host verifier and client if needed. The first Go build
-may download client dependencies.
+This target builds the device app, host verifier and client if needed. The
+first Go build may download client dependencies.
+
+### Signing benchmark on a physical TKey
+
+Build the FN-DSA benchmark device app and the host client.
+
+```sh
+make build-benchmark LIBDIR=/path/to/tkey-libs TKEYCLIENT_DIR=/path/to/tkeyclient
+```
+
+Connect a TKey in loader mode and run the benchmark.
+
+```sh
+make benchmark-fndsa LIBDIR=/path/to/tkey-libs TKEYCLIENT_DIR=/path/to/tkeyclient
+```
+
+The benchmark app generates a fixed test key once, then signs the same
+128-byte message seven times with reproducible seeds. The device measures
+each signature in milliseconds and sends the batch after the seventh
+signature. Key generation and serial transfers are outside the measured
+interval. The benchmark runs without touch and returns timings only.
+The client reports every sample and the median, minimum and maximum.
 
 ### QEMU
 
-The project supports running the Falcon-512 cryptographic tests in
+The project supports running the FN-DSA-512 cryptographic tests in
 `qemu-system-riscv32` on the generic `virt` board with hardware division
 disabled. The test ELF uses its own startup code. The physical TKey app
 uses `tkey-libs` startup code and the TKey serial protocol.
 
 ```sh
-make build-qemu LIBDIR=/path/to/tkey-libs
-make run-qemu LIBDIR=/path/to/tkey-libs
+make build-qemu
+make test-rv32
 ```
 
 `build-qemu` produces `build/rv32-test.elf`. `run-qemu` builds it if needed
-and starts QEMU. `make test-rv32` is an alias for `make run-qemu`. The test
-generates three keys, signs messages of 1, 128, and 4,096 bytes, and checks
+and starts QEMU. `make test-rv32` is an alias for `make run-qemu`. The
+test checks an upstream known-answer vector, then generates three keys,
+signs messages of 1, 128, and 4,096 bytes, and checks
 that the original messages pass verification and the modified messages fail.
 A successful run exits with status 0. Use the hardware test to exercise
 the TKey's touch sensor, TRNG, and serial protocol.
@@ -199,9 +208,11 @@ the TKey's touch sensor, TRNG, and serial protocol.
 ## Protocol
 
 The app uses the TKey Framing Protocol and the same command codes as the
-Tillitis signers. Firmware probes receive a NOK response. The app name
-consists of `tk1 ` and `flcn`, followed by the app version as a
-32-bit little-endian integer.
+Tillitis signers. Probes addressed to the TKey ROM firmware receive a NOK
+response from the device app. The app name consists of `tk1 ` and `flcn`, followed by the app version as a
+32-bit little-endian integer. Version 4 identifies padded Falcon-512 with
+Pornin's signing core. Use a padded Falcon-512 verifier such as liboqs
+`Falcon-padded-512`.
 
 | Command | Code | Frame size | Response |
 | --- | --- | --- | --- |
@@ -210,7 +221,7 @@ consists of `tk1 ` and `flcn`, followed by the app version as a
 | Load message chunk | `0x05` | 128 bytes | `0x06`, status in a 4-byte frame |
 | Sign | `0x07` | 1 byte | `0x08`, six 128-byte frames on success |
 | Get name and version | `0x09` | 1 byte | `0x0a`, name and version in a 32-byte frame |
-| Get firmware hash | `0x0b` | 32 bytes | `0x0c`, status followed by SHA-512 in a 128-byte frame |
+| Get ROM firmware hash | `0x0b` | 32 bytes | `0x0c`, status followed by SHA-512 in a 128-byte frame |
 | Get timings | `0x0d` | 1 byte | `0x0e`, two 32-bit little-endian timings in a 32-byte frame |
 
 Frame sizes in the table count the command byte and payload. The TKey frame
@@ -221,7 +232,7 @@ zero-pad the final frame. Status `0` means OK and `1` means error.
 The first timing value is the key generation duration. The second is the
 duration of the most recent successful signing operation, or zero before the
 first signature. The TKey measures both values in milliseconds. Signing time
-includes message hashing and Falcon computation. Waiting for touch, reading
+includes message hashing and Falcon signing. Waiting for touch, reading
 from the TRNG, and serial transfers occur outside the measurement.
 
 The client uses `DestApp` with `NewFrameBuf`, `Write`, and `ReadFrame`.
@@ -235,4 +246,4 @@ returns the frame header at byte 0 and the response code at byte 1.
   starts at byte 3. Read six frames, combine up to 126 bytes per frame, and
   truncate the result to exactly 666 bytes. On error, the app sends a single
   frame. Signing may take additional time after the touch.
-- Verify the original message bytes with Falcon-512 and `FALCON_SIG_PADDED`.
+- Verify the original message bytes with padded Falcon-512.

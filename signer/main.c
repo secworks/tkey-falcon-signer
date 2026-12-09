@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2022 Tillitis AB <tillitis.se>
 // SPDX-License-Identifier: BSD-2-Clause
 
-// Falcon-512 TKey device app and signing protocol.
+// Padded Falcon-512 TKey device app and signing protocol.
 
-#include "falcon.h"
+#include "fndsa.h"
 #include <monocypher/monocypher-ed25519.h>
 #include <monocypher/monocypher.h>
 #include <stdbool.h>
+#include <string.h>
 #include <tkey/assert.h>
 #include <tkey/debug.h>
 #include <tkey/io.h>
@@ -32,11 +33,14 @@ static volatile const uint32_t *const ver =
 // Touch timeout in seconds
 #define TOUCH_TIMEOUT 30
 #define MAX_SIGN_SIZE 4096
-#define FALCON_LOGN 9
+#define LOGN FNDSA_LOGN_512
+#define SIGNING_SEED_WORDS 12
 
 // The linker reuses the startup-only NTRU code region for signing.
-extern uint8_t __keygen_workspace[FALCON_TMPSIZE_KEYGEN(FALCON_LOGN)];
-extern uint8_t __signing_workspace[FALCON_TMPSIZE_SIGNDYN(FALCON_LOGN)];
+extern uint8_t __keygen_workspace[FNDSA_KEYGEN_TMP_SIZE(LOGN)];
+extern uint8_t __signing_workspace[FNDSA_SIGN_TMP_SIZE(LOGN)];
+extern uint8_t __message_buffer[MAX_SIGN_SIZE];
+extern const uint8_t __boot_start[];
 
 static volatile const uint32_t *const trng_status =
     (volatile const uint32_t *)TK1_MMIO_TRNG_STATUS;
@@ -78,20 +82,17 @@ static uint32_t load_le32(const uint8_t *bytes) {
 }
 
 // Generate a fresh signing seed from the hardware TRNG.
-static void seed_signing(shake256_context *rng) {
-    uint32_t seed[12];
-    for (size_t i = 0; i < sizeof(seed) / sizeof(seed[0]); i++) {
+static void seed_signing(uint32_t seed[SIGNING_SEED_WORDS]) {
+    for (size_t i = 0; i < SIGNING_SEED_WORDS; i++) {
         while ((*trng_status & (1u << TK1_MMIO_TRNG_STATUS_READY_BIT)) == 0) {
         }
         seed[i] = *trng_entropy;
     }
-    shake256_init_prng_from_seed(rng, seed, sizeof(seed));
-    crypto_wipe(seed, sizeof(seed));
 }
 
 const uint8_t app_name0[4] = "tk1 ";
 const uint8_t app_name1[4] = "flcn";
-const uint32_t app_version = 0x00000002;
+const uint32_t app_version = 0x00000004;
 
 enum state {
     STATE_STARTED,
@@ -100,10 +101,10 @@ enum state {
     STATE_FAILED,
 };
 
-// Signing key and state for a message staged in the signing workspace.
+// Signing key and state for a message staged in the message buffer.
 struct context {
-    uint8_t secret_key[FALCON_PRIVKEY_SIZE(FALCON_LOGN)];
-    uint8_t pubkey[FALCON_PUBKEY_SIZE(FALCON_LOGN)];
+    uint8_t secret_key[FNDSA_SIGN_KEY_SIZE(LOGN)];
+    uint8_t pubkey[FNDSA_VRFY_KEY_SIZE(LOGN)];
     uint32_t keygen_ms;
     uint32_t signing_ms;
     uint32_t left; // Bytes left to receive
@@ -119,7 +120,7 @@ struct packet {
 
 // Clear the staged message and return the transfer counters to zero.
 static void wipe_context(struct context *ctx) {
-    crypto_wipe(__signing_workspace, MAX_SIGN_SIZE);
+    crypto_wipe(__message_buffer, sizeof(__message_buffer));
     ctx->left = 0;
     ctx->message_size = 0;
     ctx->msg_idx = 0;
@@ -213,7 +214,7 @@ static enum state started_commands(enum state state, struct context *ctx,
 
     case CMD_GET_PUBKEY: {
         int pk_offset = 0;
-        int pk_remaining = FALCON_PUBKEY_SIZE(FALCON_LOGN);
+        int pk_remaining = FNDSA_VRFY_KEY_SIZE(LOGN);
 
         debug_puts("CMD_GET_PUBKEY\n");
         if (pkt.hdr.len != 1) {
@@ -316,7 +317,7 @@ static enum state loading_commands(enum state state, struct context *ctx,
             nbytes = ctx->left;
         }
 
-        memcpy_s(&__signing_workspace[ctx->msg_idx], MAX_SIGN_SIZE - ctx->msg_idx,
+        memcpy_s(&__message_buffer[ctx->msg_idx], MAX_SIGN_SIZE - ctx->msg_idx,
                  pkt.cmd + 1, nbytes);
 
         ctx->msg_idx += nbytes;
@@ -360,9 +361,7 @@ static enum state loading_commands(enum state state, struct context *ctx,
 static enum state signing_commands(enum state state, struct context *ctx,
                                    struct packet pkt) {
     uint8_t rsp[CMDLEN_MAXBYTES] = {0}; // Response
-    uint8_t signature[FALCON_SIG_PADDED_SIZE(FALCON_LOGN)] = {0};
-    size_t siglen = sizeof(signature);
-    shake256_context rng;
+    uint8_t signature[FNDSA_SIGNATURE_SIZE(LOGN)] = {0};
 
     switch (pkt.cmd[0]) {
     case CMD_GET_SIG:
@@ -380,24 +379,17 @@ static enum state signing_commands(enum state state, struct context *ctx,
             return STATE_STARTED;
         }
 
-        seed_signing(&rng);
-        // Hash the staged message before reusing its buffer as Falcon scratch.
-        shake256_context hash;
-        uint8_t nonce[40];
+        uint32_t seed[SIGNING_SEED_WORDS];
+        seed_signing(seed);
         start_measurement();
-        int result = falcon_sign_start(&rng, nonce, &hash);
-        if (result == 0) {
-            shake256_inject(&hash, __signing_workspace, ctx->message_size);
-            result = falcon_sign_dyn_finish(&rng, signature, &siglen, FALCON_SIG_PADDED,
-                                            ctx->secret_key, sizeof(ctx->secret_key),
-                                            &hash, nonce, __signing_workspace,
-                                            sizeof(__signing_workspace));
-        }
+        size_t siglen = fndsa_sign_falcon512_seeded_temp(
+            ctx->secret_key, sizeof(ctx->secret_key),
+            __message_buffer, ctx->message_size, seed, sizeof(seed), signature,
+            sizeof(signature), __signing_workspace, sizeof(__signing_workspace));
         uint32_t elapsed = stop_measurement();
-        crypto_wipe(&hash, sizeof(hash));
-        crypto_wipe(&rng, sizeof(rng));
+        crypto_wipe(seed, sizeof(seed));
         crypto_wipe(__signing_workspace, sizeof(__signing_workspace));
-        if (result != 0 || siglen != sizeof(signature)) {
+        if (siglen != sizeof(signature)) {
             rsp[0] = STATUS_BAD;
             appreply(pkt.hdr, RSP_GET_SIG, rsp);
             crypto_wipe(signature, sizeof(signature));
@@ -441,92 +433,6 @@ static enum state signing_commands(enum state state, struct context *ctx,
     return state;
 }
 
-// read_command takes a frame header and a command to fill in after
-// parsing. It returns 0 on success.
-static int read_command(struct frame_header *hdr, uint8_t *cmd) {
-    uint8_t in = 0;
-    uint8_t available = 0;
-    enum ioend endpoint = IO_NONE;
-
-    memset(hdr, 0, sizeof(struct frame_header));
-    memset(cmd, 0, CMDLEN_MAXBYTES);
-
-    if (*ver >= CASTORVERSION) {
-        if (readselect(IO_CDC, &endpoint, &available) < 0) {
-            debug_puts("readselect error");
-            return -1;
-        }
-
-        if (read(IO_CDC, &in, 1, 1) < 0) {
-            return -1;
-        }
-    } else {
-        if (uart_read(&in, 1, 1) < 0) {
-            return -1;
-        }
-    }
-
-    if (parseframe(in, hdr) == -1) {
-        debug_puts("Couldn't parse header\n");
-        return -1;
-    }
-
-    if (*ver >= CASTORVERSION) {
-        for (uint8_t n = 0; n < hdr->len;) {
-            if (readselect(IO_CDC, &endpoint, &available) < 0) {
-                debug_puts("readselect error");
-                return -1;
-            }
-
-            // Read as much as is available of what we expect from
-            // the frame.
-            uint8_t remaining = hdr->len - n;
-            available = available > remaining ? remaining : available;
-
-            debug_puts("reading ");
-            debug_putinthex(available);
-            debug_lf();
-
-            int nbytes = read(IO_CDC, &cmd[n], CMDLEN_MAXBYTES - n, available);
-            if (nbytes < 0) {
-                debug_puts("read: buffer overrun\n");
-
-                return -1;
-            }
-
-            n += nbytes;
-        }
-    } else {
-        if (uart_read(cmd, CMDLEN_MAXBYTES, hdr->len) < 0) {
-            return -1;
-        }
-    }
-
-    // Well-behaved apps are supposed to check for a client
-    // attempting to probe for firmware. In that case destination
-    // is firmware and we just reply NOK, discarding all bytes
-    // already read.
-    if (hdr->endpoint == DST_FW) {
-        appreply_nok(*hdr);
-        debug_puts("Responded NOK to message meant for fw\n");
-        cmd[0] = CMD_FW_PROBE;
-
-        return 0;
-    }
-
-    // Is it for us? If not, return error after having discarded
-    // all bytes.
-    if (hdr->endpoint != DST_SW) {
-        debug_puts("Message not meant for app. endpoint was 0x");
-        debug_puthex(hdr->endpoint);
-        debug_lf();
-
-        return -1;
-    }
-
-    return 0;
-}
-
 // Start the device app and dispatch TKey framing commands.
 int main(void) {
     static struct context ctx;
@@ -544,25 +450,28 @@ int main(void) {
     for (size_t i = 0; i < sizeof(seed) / sizeof(seed[0]); i++) {
         seed[i] = cdi[i];
     }
-    shake256_context rng;
-    shake256_init_prng_from_seed(&rng, seed, sizeof(seed));
-    crypto_wipe(seed, sizeof(seed));
     start_measurement();
-    int result = falcon_keygen_make(
-        &rng, FALCON_LOGN, ctx.secret_key, sizeof(ctx.secret_key), ctx.pubkey,
-        sizeof(ctx.pubkey), __keygen_workspace, sizeof(__keygen_workspace));
+    int key_generated = fndsa_keygen_seeded_temp(
+        LOGN, seed, sizeof(seed), ctx.secret_key, ctx.pubkey,
+        __keygen_workspace, sizeof(__keygen_workspace));
+    if (key_generated) {
+        uint16_t coefficients[1u << LOGN];
+        key_generated = fndsa_export_falcon512_public_key(
+            ctx.pubkey, sizeof(ctx.pubkey), ctx.pubkey, sizeof(ctx.pubkey),
+            coefficients, sizeof(coefficients) / sizeof(coefficients[0]));
+    }
     ctx.keygen_ms = stop_measurement();
-    crypto_wipe(&rng, sizeof(rng));
+    crypto_wipe(seed, sizeof(seed));
     crypto_wipe(__keygen_workspace, sizeof(__keygen_workspace));
-    if (result != 0) {
+    if (!key_generated) {
         state = STATE_FAILED;
     }
 
     // Key generation has returned. Its code is now data-only scratch.
-    *cpu_mon_first = (uintptr_t)__signing_workspace;
+    *cpu_mon_first = (uintptr_t)__boot_start;
     *cpu_mon_last = TK1_RAM_BASE + TK1_RAM_SIZE;
     *cpu_mon_ctrl = 1;
-    led_set(result == 0 ? LED_BLUE : LED_RED);
+    led_set(key_generated ? LED_BLUE : LED_RED);
 
     for (;;) {
         debug_puts("parser state: ");
