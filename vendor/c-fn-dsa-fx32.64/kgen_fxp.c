@@ -1,6 +1,10 @@
-#include "ng_inner.h"
+/*
+ * Fixed-point computations.
+ */
 
-/* see ng_inner.h */
+#include "kgen_inner.h"
+
+/* see kgen_inner.h */
 uint64_t
 inner_fxr_div(uint64_t x, uint64_t y)
 {
@@ -50,57 +54,11 @@ inner_fxr_div(uint64_t x, uint64_t y)
 	return q;
 }
 
-/* 
- * This is efficient, but would probably not work on masked implementation
- *  since we would loose to much information when normalizing b...
-*/
-// uint64_t inner_fxr_div_new(fxr a, fxr b) {
-// 	int64_t shift = 0; // normalization shift
-// 	uint64_t tmp;
-	
-// 	// normalize b in constant time with intrinsic to count leading bits of 
-// 	// both integer and fractional part
-// 	tmp = fxr_trunc(b);
-//     cmov_int(&shift, (clz(tmp) ^ (sizeof(tmp)*8-1))+1, tmp != 0);
-//     b = fxr_div2e(b, shift);
-// 	a = fxr_div2e(a, shift);
-
-// 	shift = 0;
-//     tmp = fxr_frac(b);
-//     cmov_int(&shift, clz(tmp), tmp != 0);
-//     b = fxr_mul2e(b, shift);
-// 	a = fxr_mul2e(a, shift);
-	
-	
-// 	const fxr c48_17 = FXR(0x00000002d2d2d2d3ULL); // 48/17 = 2.823529411764706
-// 	const fxr c32_17 = FXR(0x00000001e1e1e1e2ULL); // 32/17 = 1.8823529411764706
-// 	fxr x = fxr_sub(c48_17 , fxr_mul(b, c32_17));
-// 	int i;
-// 	for (i=0;i<5;i++) // iterate 5 time is enough to get 64-bit precision
-// 	{
-// 		x = fxr_add(
-// 			x , 
-// 			fxr_mul(
-// 				x, 
-// 				fxr_sub(
-// 					fxr_of(1), 
-// 					fxr_mul(
-// 						b, 
-// 						x
-// 					)
-// 				)
-// 			)
-// 		);
-// 	}
-// 	a = fxr_mul(a, x);
-// 	return a.v;
-// }
-
-#if NTRUGEN_AVX2
-/* see inner.h */
+#if FNDSA_AVX2
+/* see kgen_inner.h */
 TARGET_AVX2
 __m256i
-fxr_div_x4(__m256i yn, __m256i yd)
+avx2_fxr_div_x4(__m256i yn, __m256i yd)
 {
 	/*
 	 * Get absolute values and signs. From now on, we can suppose
@@ -156,12 +114,13 @@ fxr_div_x4(__m256i yn, __m256i yd)
 
 	return yq;
 }
-#endif // NTRUGEN_AVX2
+#endif
 
 /*
  * Primitive 2048-th roots of unity, in the proper order for FFT.
  */
-static const fxc GM_TAB[1024] = {
+ALIGN32
+static const fxc GM_TAB[] = {
 	FXC(          4294967296ull,                    0ull),
 	FXC(                   0ull,           4294967296ull),
 	FXC(          3037000500ull,           3037000500ull),
@@ -674,6 +633,8 @@ static const fxc GM_TAB[1024] = {
 	FXC(18446744070691242971ull,           3055578014ull),
 	FXC(            26353424ull,           4294886444ull),
 	FXC(18446744069414665172ull,             26353424ull),
+// Degree 512 only needs the first half of the roots.
+#ifndef FNDSA_KEYGEN_512_ONLY
 	FXC(          4294947083ull,             13176774ull),
 	FXC(18446744073696374842ull,           4294947083ull),
 	FXC(          3027668821ull,           3046303593ull),
@@ -1186,9 +1147,10 @@ static const fxc GM_TAB[1024] = {
 	FXC(18446744070681882795ull,           3046303593ull),
 	FXC(            13176774ull,           4294947083ull),
 	FXC(18446744069414604533ull,             13176774ull)
+#endif
 };
 
-#if NTRUGEN_AVX2
+#if FNDSA_AVX2
 TARGET_AVX2
 static inline void
 fxp_FFT4(__m256i *ya0_re, __m256i *ya1_re, __m256i *ya0_im, __m256i *ya1_im,
@@ -1276,16 +1238,49 @@ fxp_FFT4(__m256i *ya0_re, __m256i *ya1_re, __m256i *ya0_im, __m256i *ya1_im,
 	*ya1_re = yv1_re;
 	*ya1_im = yv1_im;
 }
-#endif // NTRUGEN_AVX2
+#endif
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 vect_FFT(unsigned logn, fxr *f)
 {
 	size_t hn = (size_t)1 << (logn - 1);
 	size_t t = hn;
-#if NTRUGEN_AVX2
+	for (unsigned lm = 1; lm < logn; lm ++) {
+		size_t m = (size_t)1 << lm;
+		size_t ht = t >> 1;
+		size_t j0 = 0;
+		size_t hm = m >> 1;
+		for (size_t i = 0; i < hm; i ++) {
+			fxc s = GM_TAB[m + i];
+			for (size_t j = j0; j < j0 + ht; j ++) {
+				fxc x, y;
+				x.re = f[j];
+				x.im = f[j + hn];
+				y.re = f[j + ht];
+				y.im = f[j + ht + hn];
+				y = fxc_mul(s, y);
+				fxc z1 = fxc_add(x, y);
+				f[j] = z1.re;
+				f[j + hn] = z1.im;
+				fxc z2 = fxc_sub(x, y);
+				f[j + ht] = z2.re;
+				f[j + ht + hn] = z2.im;
+			}
+			j0 += t;
+		}
+		t = ht;
+	}
+}
+
+#if FNDSA_AVX2
+/* see kgen_inner.h */
+TARGET_AVX2
+void
+avx2_vect_FFT(unsigned logn, fxr *f)
+{
+	size_t hn = (size_t)1 << (logn - 1);
+	size_t t = hn;
 	if (logn >= 4) {
 		for (unsigned lm = 1; lm < (logn - 2); lm ++) {
 			size_t m = (size_t)1 << lm;
@@ -1356,7 +1351,6 @@ vect_FFT(unsigned logn, fxr *f)
 		}
 		return;
 	}
-#endif // NTRUGEN_AVX2
 	for (unsigned lm = 1; lm < logn; lm ++) {
 		size_t m = (size_t)1 << lm;
 		size_t ht = t >> 1;
@@ -1383,12 +1377,9 @@ vect_FFT(unsigned logn, fxr *f)
 		t = ht;
 	}
 }
+#endif
 
-/* TODO: vect_FFT_autoadj() and vect_iFFT_autoadj(), for applying FFT or
-   inverse FFT when the polynomial is known to be auto-adjoint (this may
-   allow a few speed-ups). */
-
-#if NTRUGEN_AVX2
+#if FNDSA_AVX2
 TARGET_AVX2
 static inline void
 fxp_iFFT4(__m256i *ya0_re, __m256i *ya1_re, __m256i *ya0_im, __m256i *ya1_im,
@@ -1476,16 +1467,48 @@ fxp_iFFT4(__m256i *ya0_re, __m256i *ya1_re, __m256i *ya0_im, __m256i *ya1_im,
 	*ya1_re = yv1_re;
 	*ya1_im = yv1_im;
 }
-#endif // NTRUGEN_AVX2
+#endif
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 vect_iFFT(unsigned logn, fxr *f)
 {
 	size_t hn = (size_t)1 << (logn - 1);
 	size_t ht = 1;
-#if NTRUGEN_AVX2
+	for (unsigned lm = logn - 1; lm > 0; lm --) {
+		size_t m = (size_t)1 << lm;
+		size_t t = ht << 1;
+		size_t j0 = 0;
+		size_t hm = m >> 1;
+		for (size_t i = 0; i < hm; i ++) {
+			fxc s = fxc_conj(GM_TAB[m + i]);
+			for (size_t j = j0; j < j0 + ht; j ++) {
+				fxc x, y;
+				x.re = f[j];
+				x.im = f[j + hn];
+				y.re = f[j + ht];
+				y.im = f[j + ht + hn];
+				fxc z1 = fxc_half(fxc_add(x, y));
+				f[j] = z1.re;
+				f[j + hn] = z1.im;
+				fxc z2 = fxc_mul(s, fxc_half(fxc_sub(x, y)));
+				f[j + ht] = z2.re;
+				f[j + ht + hn] = z2.im;
+			}
+			j0 += t;
+		}
+		ht = t;
+	}
+}
+
+#if FNDSA_AVX2
+/* see kgen_inner.h */
+TARGET_AVX2
+void
+avx2_vect_iFFT(unsigned logn, fxr *f)
+{
+	size_t hn = (size_t)1 << (logn - 1);
+	size_t ht = 1;
 	if (logn >= 4) {
 		size_t m1 = hn >> 1;
 		size_t hm1 = m1 >> 1;
@@ -1557,7 +1580,6 @@ vect_iFFT(unsigned logn, fxr *f)
 		}
 		return;
 	}
-#endif // NTRUGEN_AVX2
 	for (unsigned lm = logn - 1; lm > 0; lm --) {
 		size_t m = (size_t)1 << lm;
 		size_t t = ht << 1;
@@ -1583,17 +1605,28 @@ vect_iFFT(unsigned logn, fxr *f)
 		ht = t;
 	}
 }
+#endif
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 vect_set(unsigned logn, fxr *d, const int8_t *f)
 {
 	size_t n = (size_t)1 << logn;
-#if NTRUGEN_AVX2
+	for (size_t i = 0; i < n; i ++) {
+		d[i] = fxr_of(f[i]);
+	}
+}
+
+#if FNDSA_AVX2
+/* see kgen_inner.h */
+TARGET_AVX2
+void
+avx2_vect_set(unsigned logn, fxr *d, const int8_t *f)
+{
+	size_t n = (size_t)1 << logn;
 	if (logn >= 4) {
-		for (size_t u = 0; u < n; u += 16) {
-			__m128i xf = _mm_loadu_si128((__m128i *)(f + u));
+		for (size_t i = 0; i < n; i += 16) {
+			__m128i xf = _mm_loadu_si128((__m128i *)(f + i));
 			__m256i ya0 = _mm256_cvtepi8_epi64(xf);
 			__m256i ya1 = _mm256_cvtepi8_epi64(
 				_mm_bsrli_si128(xf, 4));
@@ -1601,226 +1634,370 @@ vect_set(unsigned logn, fxr *d, const int8_t *f)
 				_mm_bsrli_si128(xf, 8));
 			__m256i ya3 = _mm256_cvtepi8_epi64(
 				_mm_bsrli_si128(xf, 12));
-			_mm256_storeu_si256((__m256i *)(d + u + 0),
+			_mm256_storeu_si256((__m256i *)(d + i + 0),
 				_mm256_slli_epi64(ya0, 32));
-			_mm256_storeu_si256((__m256i *)(d + u + 4),
+			_mm256_storeu_si256((__m256i *)(d + i + 4),
 				_mm256_slli_epi64(ya1, 32));
-			_mm256_storeu_si256((__m256i *)(d + u + 8),
+			_mm256_storeu_si256((__m256i *)(d + i + 8),
 				_mm256_slli_epi64(ya2, 32));
-			_mm256_storeu_si256((__m256i *)(d + u + 12),
+			_mm256_storeu_si256((__m256i *)(d + i + 12),
 				_mm256_slli_epi64(ya3, 32));
 		}
 		return;
 	}
-#endif // NTRUGEN_AVX2
-	for (size_t u = 0; u < n; u ++) {
-		d[u] = fxr_of(f[u]);
+	for (size_t i = 0; i < n; i ++) {
+		d[i] = fxr_of(f[i]);
 	}
 }
+#endif
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 vect_add(unsigned logn, fxr *restrict a, const fxr *restrict b)
 {
 	size_t n = (size_t)1 << logn;
-#if NTRUGEN_AVX2
-	if (logn >= 2) {
-		for (size_t u = 0; u < n; u += 4) {
-			__m256i ya = _mm256_loadu_si256((__m256i *)(a + u));
-			__m256i yb = _mm256_loadu_si256((__m256i *)(b + u));
-			__m256i yd = _mm256_add_epi64(ya, yb);
-			_mm256_storeu_si256((__m256i *)(a + u), yd);
-		}
-		return;
-	}
-#endif // NTRUGEN_AVX2
-	for (size_t u = 0; u < n; u ++) {
-		a[u] = fxr_add(a[u], b[u]);
+	for (size_t i = 0; i < n; i ++) {
+		a[i] = fxr_add(a[i], b[i]);
 	}
 }
 
-/* see ng_inner.h */
+#if FNDSA_AVX2
+/* see kgen_inner.h */
 TARGET_AVX2
+void
+avx2_vect_add(unsigned logn, fxr *restrict a, const fxr *restrict b)
+{
+	size_t n = (size_t)1 << logn;
+	if (logn >= 2) {
+		for (size_t i = 0; i < n; i += 4) {
+			__m256i ya = _mm256_loadu_si256((__m256i *)(a + i));
+			__m256i yb = _mm256_loadu_si256((__m256i *)(b + i));
+			__m256i yd = _mm256_add_epi64(ya, yb);
+			_mm256_storeu_si256((__m256i *)(a + i), yd);
+		}
+		return;
+	}
+	for (size_t i = 0; i < n; i ++) {
+		a[i] = fxr_add(a[i], b[i]);
+	}
+}
+#endif
+
+/* see kgen_inner.h */
 void
 vect_mul_realconst(unsigned logn, fxr *a, fxr c)
 {
 	size_t n = (size_t)1 << logn;
-#if NTRUGEN_AVX2
-	if (logn >= 2) {
-		__m256i yc = _mm256_set1_epi64x(c.v);
-		for (size_t u = 0; u < n; u += 4) {
-			__m256i ya = _mm256_loadu_si256((__m256i *)(a + u));
-			__m256i yd = fxr_mul_x4(ya, yc);
-			_mm256_storeu_si256((__m256i *)(a + u), yd);
-		}
-		return;
-	}
-#endif // NTRUGEN_AVX2
-	for (size_t u = 0; u < n; u ++) {
-		a[u] = fxr_mul(a[u], c);
+	for (size_t i = 0; i < n; i ++) {
+		a[i] = fxr_mul(a[i], c);
 	}
 }
 
-/* see ng_inner.h */
+#if FNDSA_AVX2
+/* see kgen_inner.h */
 TARGET_AVX2
+void
+avx2_vect_mul_realconst(unsigned logn, fxr *a, fxr c)
+{
+	size_t n = (size_t)1 << logn;
+	if (logn >= 2) {
+		__m256i yc = _mm256_set1_epi64x(c.v);
+		for (size_t i = 0; i < n; i += 4) {
+			__m256i ya = _mm256_loadu_si256((__m256i *)(a + i));
+			__m256i yd = fxr_mul_x4(ya, yc);
+			_mm256_storeu_si256((__m256i *)(a + i), yd);
+		}
+		return;
+	}
+	for (size_t i = 0; i < n; i ++) {
+		a[i] = fxr_mul(a[i], c);
+	}
+}
+#endif
+
+/* see kgen_inner.h */
 void
 vect_mul2e(unsigned logn, fxr *a, unsigned e)
 {
 	size_t n = (size_t)1 << logn;
-#if NTRUGEN_AVX2
-	if (logn >= 2) {
-		__m256i ye = _mm256_set1_epi64x(e);
-		for (size_t u = 0; u < n; u += 4) {
-			__m256i ya = _mm256_loadu_si256((__m256i *)(a + u));
-			ya = _mm256_sllv_epi64(ya, ye);
-			_mm256_storeu_si256((__m256i *)(a + u), ya);
-		}
-		return;
-	}
-#endif // NTRUGEN_AVX2
-	for (size_t u = 0; u < n; u ++) {
-		a[u] = fxr_mul2e(a[u], e);
+	for (size_t i = 0; i < n; i ++) {
+		a[i] = fxr_mul2e(a[i], e);
 	}
 }
 
-/* see ng_inner.h */
+#if FNDSA_AVX2
+/* see kgen_inner.h */
 TARGET_AVX2
+void
+avx2_vect_mul2e(unsigned logn, fxr *a, unsigned e)
+{
+	size_t n = (size_t)1 << logn;
+	if (logn >= 2) {
+		__m256i ye = _mm256_set1_epi64x(e);
+		for (size_t i = 0; i < n; i += 4) {
+			__m256i ya = _mm256_loadu_si256((__m256i *)(a + i));
+			ya = _mm256_sllv_epi64(ya, ye);
+			_mm256_storeu_si256((__m256i *)(a + i), ya);
+		}
+		return;
+	}
+	for (size_t i = 0; i < n; i ++) {
+		a[i] = fxr_mul2e(a[i], e);
+	}
+}
+#endif
+
+/* see kgen_inner.h */
 void
 vect_mul_fft(unsigned logn, fxr *restrict a, const fxr *restrict b)
 {
 	size_t hn = (size_t)1 << (logn - 1);
-#if NTRUGEN_AVX2
-	if (logn >= 3) {
-		for (size_t u = 0; u < hn; u += 4) {
-			__m256i ya_re = _mm256_loadu_si256(
-				(const __m256i *)(a + u));
-			__m256i ya_im = _mm256_loadu_si256(
-				(const __m256i *)(a + u + hn));
-			__m256i yb_re = _mm256_loadu_si256(
-				(const __m256i *)(b + u));
-			__m256i yb_im = _mm256_loadu_si256(
-				(const __m256i *)(b + u + hn));
-			__m256i yd_re, yd_im;
-			fxc_mul_x4(&yd_re, &yd_im, ya_re, ya_im, yb_re, yb_im);
-			_mm256_storeu_si256((__m256i *)(a + u), yd_re);
-			_mm256_storeu_si256((__m256i *)(a + u + hn), yd_im);
-		}
-		return;
-	}
-#endif // NTRUGEN_AVX2
-	for (size_t u = 0; u < hn; u ++) {
+	for (size_t i = 0; i < hn; i ++) {
 		fxc x, y;
-		x.re = a[u];
-		x.im = a[u + hn];
-		y.re = b[u];
-		y.im = b[u + hn];
+		x.re = a[i];
+		x.im = a[i + hn];
+		y.re = b[i];
+		y.im = b[i + hn];
 		fxc z = fxc_mul(x, y);
-		a[u] = z.re;
-		a[u + hn] = z.im;
+		a[i] = z.re;
+		a[i + hn] = z.im;
 	}
 }
 
-/* see ng_inner.h */
+#if FNDSA_AVX2
+/* see kgen_inner.h */
 TARGET_AVX2
+void
+avx2_vect_mul_fft(unsigned logn, fxr *restrict a, const fxr *restrict b)
+{
+	size_t hn = (size_t)1 << (logn - 1);
+	if (logn >= 3) {
+		for (size_t i = 0; i < hn; i += 4) {
+			__m256i ya_re = _mm256_loadu_si256(
+				(const __m256i *)(a + i));
+			__m256i ya_im = _mm256_loadu_si256(
+				(const __m256i *)(a + i + hn));
+			__m256i yb_re = _mm256_loadu_si256(
+				(const __m256i *)(b + i));
+			__m256i yb_im = _mm256_loadu_si256(
+				(const __m256i *)(b + i + hn));
+			__m256i yd_re, yd_im;
+			fxc_mul_x4(&yd_re, &yd_im, ya_re, ya_im, yb_re, yb_im);
+			_mm256_storeu_si256((__m256i *)(a + i), yd_re);
+			_mm256_storeu_si256((__m256i *)(a + i + hn), yd_im);
+		}
+		return;
+	}
+	for (size_t i = 0; i < hn; i ++) {
+		fxc x, y;
+		x.re = a[i];
+		x.im = a[i + hn];
+		y.re = b[i];
+		y.im = b[i + hn];
+		fxc z = fxc_mul(x, y);
+		a[i] = z.re;
+		a[i + hn] = z.im;
+	}
+}
+#endif
+
+/* see kgen_inner.h */
 void
 vect_adj_fft(unsigned logn, fxr *a)
 {
 	size_t hn = (size_t)1 << (logn - 1);
 	size_t n = (size_t)1 << logn;
-#if NTRUGEN_AVX2
-	if (logn >= 3) {
-		for (size_t u = hn; u < n; u += 4) {
-			__m256i y = _mm256_loadu_si256((__m256i *)(a + u));
-			y = _mm256_sub_epi64(_mm256_setzero_si256(), y);
-			_mm256_storeu_si256((__m256i *)(a + u), y);
-		}
-		return;
-	}
-#endif // NTRUGEN_AVX2
-	for (size_t u = hn; u < n; u ++) {
-		a[u] = fxr_neg(a[u]);
+	for (size_t i = hn; i < n; i ++) {
+		a[i] = fxr_neg(a[i]);
 	}
 }
 
-/* see ng_inner.h */
+#if FNDSA_AVX2
+/* see kgen_inner.h */
 TARGET_AVX2
 void
-vect_mul_autoadj_fft(unsigned logn, fxr *restrict a, const fxr *restrict b)
+avx2_vect_adj_fft(unsigned logn, fxr *a)
 {
 	size_t hn = (size_t)1 << (logn - 1);
-#if NTRUGEN_AVX2
+	size_t n = (size_t)1 << logn;
 	if (logn >= 3) {
-		for (size_t u = 0; u < hn; u += 4) {
+		for (size_t i = hn; i < n; i += 4) {
+			__m256i y = _mm256_loadu_si256((__m256i *)(a + i));
+			y = _mm256_sub_epi64(_mm256_setzero_si256(), y);
+			_mm256_storeu_si256((__m256i *)(a + i), y);
+		}
+		return;
+	}
+	for (size_t i = hn; i < n; i ++) {
+		a[i] = fxr_neg(a[i]);
+	}
+}
+#endif
+
+/* see kgen_inner.h */
+void
+vect_mul_selfadj_fft(unsigned logn, fxr *restrict a, const fxr *restrict b)
+{
+	size_t hn = (size_t)1 << (logn - 1);
+	for (size_t i = 0; i < hn; i ++) {
+		a[i] = fxr_mul(a[i], b[i]);
+		a[i + hn] = fxr_mul(a[i + hn], b[i]);
+	}
+}
+
+#if FNDSA_AVX2
+/* see kgen_inner.h */
+TARGET_AVX2
+void
+avx2_vect_mul_selfadj_fft(unsigned logn, fxr *restrict a, const fxr *restrict b)
+{
+	size_t hn = (size_t)1 << (logn - 1);
+	if (logn >= 3) {
+		for (size_t i = 0; i < hn; i += 4) {
 			__m256i ya_re = _mm256_loadu_si256(
-				(__m256i *)(a + u));
+				(__m256i *)(a + i));
 			__m256i ya_im = _mm256_loadu_si256(
-				(__m256i *)(a + u + hn));
+				(__m256i *)(a + i + hn));
 			__m256i yb = _mm256_loadu_si256(
-				(__m256i *)(b + u));
-			_mm256_storeu_si256((__m256i *)(a + u),
+				(__m256i *)(b + i));
+			_mm256_storeu_si256((__m256i *)(a + i),
 				fxr_mul_x4(ya_re, yb));
-			_mm256_storeu_si256((__m256i *)(a + u + hn),
+			_mm256_storeu_si256((__m256i *)(a + i + hn),
 				fxr_mul_x4(ya_im, yb));
 		}
 		return;
 	}
-#endif // NTRUGEN_AVX2
-	for (size_t u = 0; u < hn; u ++) {
-		a[u] = fxr_mul(a[u], b[u]);
-		a[u + hn] = fxr_mul(a[u + hn], b[u]);
+	for (size_t i = 0; i < hn; i ++) {
+		a[i] = fxr_mul(a[i], b[i]);
+		a[i + hn] = fxr_mul(a[i + hn], b[i]);
+	}
+}
+#endif
+
+/* see kgen_inner.h */
+void
+vect_div_selfadj_fft(unsigned logn, fxr *restrict a, const fxr *restrict b)
+{
+	size_t hn = (size_t)1 << (logn - 1);
+	for (size_t i = 0; i < hn; i ++) {
+		a[i] = fxr_div(a[i], b[i]);
+		a[i + hn] = fxr_div(a[i + hn], b[i]);
 	}
 }
 
-/* see ng_inner.h */
+#if FNDSA_AVX2
+/* see kgen_inner.h */
 TARGET_AVX2
 void
-vect_div_autoadj_fft(unsigned logn, fxr *restrict a, const fxr *restrict b)
+avx2_vect_div_selfadj_fft(unsigned logn, fxr *restrict a, const fxr *restrict b)
 {
 	size_t hn = (size_t)1 << (logn - 1);
-#if NTRUGEN_AVX2
 	if (logn >= 3) {
-		for (size_t u = 0; u < hn; u += 4) {
+		for (size_t i = 0; i < hn; i += 4) {
 			__m256i ya_re = _mm256_loadu_si256(
-				(const __m256i *)(a + u));
+				(const __m256i *)(a + i));
 			__m256i ya_im = _mm256_loadu_si256(
-				(const __m256i *)(a + u + hn));
+				(const __m256i *)(a + i + hn));
 			__m256i yb = _mm256_loadu_si256(
-				(const __m256i *)(b + u));
-			ya_re = fxr_div_x4(ya_re, yb);
-			ya_im = fxr_div_x4(ya_im, yb);
-			_mm256_storeu_si256((__m256i *)(a + u), ya_re);
-			_mm256_storeu_si256((__m256i *)(a + u + hn), ya_im);
+				(const __m256i *)(b + i));
+			ya_re = avx2_fxr_div_x4(ya_re, yb);
+			ya_im = avx2_fxr_div_x4(ya_im, yb);
+			_mm256_storeu_si256((__m256i *)(a + i), ya_re);
+			_mm256_storeu_si256((__m256i *)(a + i + hn), ya_im);
 		}
 		return;
 	}
-#endif // NTRUGEN_AVX2
-	for (size_t u = 0; u < hn; u ++) {
-		a[u] = fxr_div(a[u], b[u]);
-		a[u + hn] = fxr_div(a[u + hn], b[u]);
+	for (size_t i = 0; i < hn; i ++) {
+		a[i] = fxr_div(a[i], b[i]);
+		a[i + hn] = fxr_div(a[i + hn], b[i]);
+	}
+}
+#endif
+
+/* see kgen_inner.h */
+void
+vect_norm_fft(unsigned logn, fxr *restrict d,
+	const fxr *restrict a, const fxr *restrict b)
+{
+	size_t hn = (size_t)1 << (logn - 1);
+	for (size_t i = 0; i < hn; i ++) {
+		d[i] = fxr_add(
+			fxr_add(fxr_sqr(a[i]), fxr_sqr(a[i + hn])),
+			fxr_add(fxr_sqr(b[i]), fxr_sqr(b[i + hn])));
 	}
 }
 
-/* see ng_inner.h */
+#if FNDSA_AVX2
+/* see kgen_inner.h */
 TARGET_AVX2
+void
+avx2_vect_norm_fft(unsigned logn, fxr *restrict d,
+	const fxr *restrict a, const fxr *restrict b)
+{
+	size_t hn = (size_t)1 << (logn - 1);
+	if (logn >= 3) {
+		for (size_t i = 0; i < hn; i += 4) {
+			__m256i ya_re = _mm256_loadu_si256(
+				(const __m256i *)(a + i));
+			__m256i ya_im = _mm256_loadu_si256(
+				(const __m256i *)(a + i + hn));
+			__m256i yb_re = _mm256_loadu_si256(
+				(const __m256i *)(b + i));
+			__m256i yb_im = _mm256_loadu_si256(
+				(const __m256i *)(b + i + hn));
+			__m256i y0 = fxr_sqr_x4(ya_re);
+			__m256i y1 = fxr_sqr_x4(ya_im);
+			__m256i y2 = fxr_sqr_x4(yb_re);
+			__m256i y3 = fxr_sqr_x4(yb_im);
+			__m256i yd = _mm256_add_epi64(
+				_mm256_add_epi64(y0, y1),
+				_mm256_add_epi64(y2, y3));
+			_mm256_storeu_si256((__m256i *)(d + i), yd);
+		}
+	}
+	for (size_t i = 0; i < hn; i ++) {
+		d[i] = fxr_add(
+			fxr_add(fxr_sqr(a[i]), fxr_sqr(a[i + hn])),
+			fxr_add(fxr_sqr(b[i]), fxr_sqr(b[i + hn])));
+	}
+}
+#endif
+
+/* see kgen_inner.h */
 void
 vect_invnorm_fft(unsigned logn, fxr *restrict d,
 	const fxr *restrict a, const fxr *restrict b, unsigned e)
 {
 	size_t hn = (size_t)1 << (logn - 1);
 	fxr fe = fxr_of((int32_t)1 << e);
-#if NTRUGEN_AVX2
+	for (size_t i = 0; i < hn; i ++) {
+		fxr z = fxr_add(
+			fxr_add(fxr_sqr(a[i]), fxr_sqr(a[i + hn])),
+			fxr_add(fxr_sqr(b[i]), fxr_sqr(b[i + hn])));
+		d[i] = fxr_div(fe, z);
+	}
+}
+
+#if FNDSA_AVX2
+/* see kgen_inner.h */
+TARGET_AVX2
+void
+avx2_vect_invnorm_fft(unsigned logn, fxr *restrict d,
+	const fxr *restrict a, const fxr *restrict b, unsigned e)
+{
+	size_t hn = (size_t)1 << (logn - 1);
+	fxr fe = fxr_of((int32_t)1 << e);
 	if (logn >= 3) {
 		__m256i yfe = _mm256_set1_epi64x(fe.v);
-		for (size_t u = 0; u < hn; u += 4) {
+		for (size_t i = 0; i < hn; i += 4) {
 			__m256i ya_re = _mm256_loadu_si256(
-				(const __m256i *)(a + u));
+				(const __m256i *)(a + i));
 			__m256i ya_im = _mm256_loadu_si256(
-				(const __m256i *)(a + u + hn));
+				(const __m256i *)(a + i + hn));
 			__m256i yb_re = _mm256_loadu_si256(
-				(const __m256i *)(b + u));
+				(const __m256i *)(b + i));
 			__m256i yb_im = _mm256_loadu_si256(
-				(const __m256i *)(b + u + hn));
+				(const __m256i *)(b + i + hn));
 			__m256i y0 = fxr_sqr_x4(ya_re);
 			__m256i y1 = fxr_sqr_x4(ya_im);
 			__m256i y2 = fxr_sqr_x4(yb_re);
@@ -1828,27 +2005,41 @@ vect_invnorm_fft(unsigned logn, fxr *restrict d,
 			__m256i yz = _mm256_add_epi64(
 				_mm256_add_epi64(y0, y1),
 				_mm256_add_epi64(y2, y3));
-			__m256i yd = fxr_div_x4(yfe, yz);
-			_mm256_storeu_si256((__m256i *)(d + u), yd);
+			__m256i yd = avx2_fxr_div_x4(yfe, yz);
+			_mm256_storeu_si256((__m256i *)(d + i), yd);
 		}
 		return;
 	}
-#endif // NTRUGEN_AVX2
-	for (size_t u = 0; u < hn; u ++) {
+	for (size_t i = 0; i < hn; i ++) {
 		fxr z = fxr_add(
-			fxr_add(fxr_sqr(a[u]), fxr_sqr(a[u + hn])),
-			fxr_add(fxr_sqr(b[u]), fxr_sqr(b[u + hn])));
-		d[u] = fxr_div(fe, z);
+			fxr_add(fxr_sqr(a[i]), fxr_sqr(a[i + hn])),
+			fxr_add(fxr_sqr(b[i]), fxr_sqr(b[i + hn])));
+		d[i] = fxr_div(fe, z);
 	}
 }
+#endif
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 vect_inv_mul2e_fft(unsigned logn, fxr *a, unsigned e)
 {
 	size_t hn = (size_t)1 << (logn - 1);
-#if NTRUGEN_AVX2
+	for (size_t u = 0; u < hn; u ++) {
+		fxr re = a[u];
+		fxr im = fxr_neg(a[u + hn]);
+		fxr z = fxr_add(fxr_sqr(re), fxr_sqr(im));
+		a[u] = fxr_div(fxr_mul2e(re, e), z);
+		a[u + hn] = fxr_div(fxr_mul2e(im, e), z);
+	}
+}
+
+#if FNDSA_AVX2
+/* see kgen_inner.h */
+TARGET_AVX2
+void
+avx2_vect_inv_mul2e_fft(unsigned logn, fxr *a, unsigned e)
+{
+	size_t hn = (size_t)1 << (logn - 1);
 	if (logn >= 3) {
 		__m256i ye = _mm256_set1_epi64x(e);
 		for (size_t u = 0; u < hn; u += 4) {
@@ -1859,14 +2050,13 @@ vect_inv_mul2e_fft(unsigned logn, fxr *a, unsigned e)
 			yim = _mm256_sub_epi64(_mm256_setzero_si256(), yim);
 			__m256i yz = _mm256_add_epi64(
 				fxr_sqr_x4(yre), fxr_sqr_x4(yim));
-			yre = fxr_div_x4(_mm256_sllv_epi64(yre, ye), yz);
-			yim = fxr_div_x4(_mm256_sllv_epi64(yim, ye), yz);
+			yre = avx2_fxr_div_x4(_mm256_sllv_epi64(yre, ye), yz);
+			yim = avx2_fxr_div_x4(_mm256_sllv_epi64(yim, ye), yz);
 			_mm256_storeu_si256((__m256i *)(a + u), yre);
 			_mm256_storeu_si256((__m256i *)(a + u + hn), yim);
 		}
 		return;
 	}
-#endif // NTRUGEN_AVX2
 	for (size_t u = 0; u < hn; u ++) {
 		fxr re = a[u];
 		fxr im = fxr_neg(a[u + hn]);
@@ -1875,113 +2065,4 @@ vect_inv_mul2e_fft(unsigned logn, fxr *a, unsigned e)
 		a[u + hn] = fxr_div(fxr_mul2e(im, e), z);
 	}
 }
-
-/*
- * Multplication of two complex numbers (d = a * b).
- */
-#define FPC_MUL(d_re, d_im, a_re, a_im, b_re, b_im)   do { \
-		fxr fpct_a_re, fpct_a_im; \
-		fxr fpct_b_re, fpct_b_im; \
-		fxr fpct_d_re, fpct_d_im; \
-		fxr ab_re_re, ab_im_im; \
-		fpct_a_re = (a_re); \
-		fpct_a_im = (a_im); \
-		fpct_b_re = (b_re); \
-		fpct_b_im = (b_im); \
-		ab_re_re = fxr_mul(fpct_a_re, fpct_b_re); \
-		ab_im_im = fxr_mul(fpct_a_im, fpct_b_im); \
-		fpct_d_re = fxr_sub(ab_re_re, ab_im_im); \
-		fpct_d_im = fxr_mul( \
-			fxr_add(fpct_a_re, fpct_a_im), \
-			fxr_add(fpct_b_re, fpct_b_im)); \
-		fpct_d_im = fxr_sub( \
-			fpct_d_im, \
-			fxr_add(ab_re_re, ab_im_im)); \
-		(d_re) = fpct_d_re; \
-		(d_im) = fpct_d_im; \
-	} while (0)
-
-
-/* see ng_inner.h */
-TARGET_AVX2
-void
-vect_add_muladj_fft(unsigned logn, fxr *restrict d,
-	const fxr *restrict F, const fxr *restrict G,
-	const fxr *restrict f, const fxr *restrict g)
-{
-	size_t n, hn, u;
-
-	n = (size_t)1 << logn;
-	hn = n >> 1;
-#if NTRUGEN_AVX2
-	if (n >= 8) {
-		for (u = 0; u < hn; u += 4) {
-			__m256d F_re, F_im, G_re, G_im;
-			__m256d f_re, f_im, g_re, g_im;
-			__m256d a_re, a_im, b_re, b_im;
-
-			F_re = _mm256_loadu_pd(&F[u].v);
-			F_im = _mm256_loadu_pd(&F[u + hn].v);
-			G_re = _mm256_loadu_pd(&G[u].v);
-			G_im = _mm256_loadu_pd(&G[u + hn].v);
-			f_re = _mm256_loadu_pd(&f[u].v);
-			f_im = _mm256_loadu_pd(&f[u + hn].v);
-			g_re = _mm256_loadu_pd(&g[u].v);
-			g_im = _mm256_loadu_pd(&g[u + hn].v);
-
-			a_re = FMADD(F_re, f_re,
-				_mm256_mul_pd(F_im, f_im));
-			a_im = FMSUB(F_im, f_re,
-				_mm256_mul_pd(F_re, f_im));
-			b_re = FMADD(G_re, g_re,
-				_mm256_mul_pd(G_im, g_im));
-			b_im = FMSUB(G_im, g_re,
-				_mm256_mul_pd(G_re, g_im));
-			_mm256_storeu_pd(&d[u].v,
-				_mm256_add_pd(a_re, b_re));
-			_mm256_storeu_pd(&d[u + hn].v,
-				_mm256_add_pd(a_im, b_im));
-		}
-	} else {
-		for (u = 0; u < hn; u ++) {
-			fxr F_re, F_im, G_re, G_im;
-			fxr f_re, f_im, g_re, g_im;
-			fxr a_re, a_im, b_re, b_im;
-
-			F_re = F[u];
-			F_im = F[u + hn];
-			G_re = G[u];
-			G_im = G[u + hn];
-			f_re = f[u];
-			f_im = f[u + hn];
-			g_re = g[u];
-			g_im = g[u + hn];
-
-			FPC_MUL(a_re, a_im, F_re, F_im, f_re, fxr_neg(f_im));
-			FPC_MUL(b_re, b_im, G_re, G_im, g_re, fxr_neg(g_im));
-			d[u] = fxr_add(a_re, b_re);
-			d[u + hn] = fxr_add(a_im, b_im);
-		}
-	}
-	return;
-#endif  // NTRUGEN_AVX2
-	for (u = 0; u < hn; u ++) {
-		fxr F_re, F_im, G_re, G_im;
-		fxr f_re, f_im, g_re, g_im;
-		fxr a_re, a_im, b_re, b_im;
-
-		F_re = F[u];
-		F_im = F[u + hn];
-		G_re = G[u];
-		G_im = G[u + hn];
-		f_re = f[u];
-		f_im = f[u + hn];
-		g_re = g[u];
-		g_im = g[u + hn];
-
-		FPC_MUL(a_re, a_im, F_re, F_im, f_re, fxr_neg(f_im));
-		FPC_MUL(b_re, b_im, G_re, G_im, g_re, fxr_neg(g_im));
-		d[u] = fxr_add(a_re, b_re);
-		d[u + hn] = fxr_add(a_im, b_im);
-	}
-}
+#endif

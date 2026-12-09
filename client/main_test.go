@@ -145,3 +145,30 @@ func TestSignStandardInput(t *testing.T) {
 		t.Fatal("client did not finish the exchange")
 	}
 }
+
+func TestRunBenchmark(t *testing.T) {
+	identity := make([]byte, 31)
+	copy(identity, "tk1 nbnc")
+	identity[8] = 1
+
+	frame := make([]byte, 33)
+	frame[1] = 0x0e
+	frame[3] = 7
+	frame[4] = 128
+	for i, sample := range []uint32{14, 11, 12, 16, 15, 13, 17} {
+		binary.LittleEndian.PutUint32(frame[5+4*i:], sample)
+	}
+
+	device := scriptedDevice{t: t, script: []exchange{{[]byte{0x0d}, [][]byte{frame}}}}
+	s := session{device: &device}
+	if err := runBenchmark(&s, identity, "fndsa"); err != nil {
+		t.Fatal(err)
+	}
+	if device.next != 1 || len(device.replies) != 0 {
+		t.Fatal("client did not finish the benchmark exchange")
+	}
+	copy(identity, "tk1 flcn")
+	if err := runBenchmark(&s, identity, "fndsa"); err == nil {
+		t.Fatal("expected rejection of the regular device app")
+	}
+}

@@ -1,6 +1,10 @@
-#include "ng_inner.h"
+/*
+ * Computations modulo 31-bit primes.
+ */
 
-/* see ng_inner.h */
+#include "kgen_inner.h"
+
+/* see kgen_inner.h */
 uint32_t
 mp_div(uint32_t x, uint32_t y, uint32_t p)
 {
@@ -28,7 +32,7 @@ mp_div(uint32_t x, uint32_t y, uint32_t p)
 	return v & tbmask(b - 2);
 }
 
-#if NTRUGEN_AVX2
+#if FNDSA_AVX2
 /* see ng_inner.h */
 TARGET_AVX2
 __m256i
@@ -61,7 +65,8 @@ mp_div_x8(__m256i ynum, __m256i yden, __m256i yp)
 	return _mm256_and_si256(yv, _mm256_srai_epi32(
 		_mm256_sub_epi32(yb, _mm256_set1_epi32(2)), 31));
 }
-#endif // NTRUGEN_AVX2
+
+#endif
 
 /*
  * Bit-reversal index table (over 10 bits).
@@ -155,8 +160,7 @@ static const uint16_t REV10[] = {
 	 255,  767,  511, 1023
 };
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 mp_mkgmigm(unsigned logn, uint32_t *restrict gm, uint32_t *restrict igm,
 	uint32_t g, uint32_t ig, uint32_t p, uint32_t p0i)
@@ -168,11 +172,43 @@ mp_mkgmigm(unsigned logn, uint32_t *restrict gm, uint32_t *restrict igm,
 	 * g and ig a few times if logn < 10.
 	 */
 	for (unsigned j = logn; j < 10; j ++) {
-		g = mp_montymul(g, g, p, p0i);
-		ig = mp_montymul(ig, ig, p, p0i);
+		g = mp_mmul(g, g, p, p0i);
+		ig = mp_mmul(ig, ig, p, p0i);
+	}
+	unsigned k = 10 - logn;
+	uint32_t x1 = mp_R(p);
+	uint32_t x2 = mp_hR(p);
+	size_t i = 0;
+	for (;;) {
+		size_t j = REV10[i << k];
+		gm[j] = x1;
+		igm[j] = x2;
+		i ++;
+		if (i >= n) {
+			break;
+		}
+		x1 = mp_mmul(x1, g, p, p0i);
+		x2 = mp_mmul(x2, ig, p, p0i);
+	}
+}
+
+#if FNDSA_AVX2
+TARGET_AVX2
+void
+avx2_mp_mkgmigm(unsigned logn, uint32_t *restrict gm, uint32_t *restrict igm,
+	uint32_t g, uint32_t ig, uint32_t p, uint32_t p0i)
+{
+	size_t n = (size_t)1 << logn;
+
+	/*
+	 * We want g^n = -1 mod p, so we may need to square the provided
+	 * g and ig a few times if logn < 10.
+	 */
+	for (unsigned j = logn; j < 10; j ++) {
+		g = mp_mmul(g, g, p, p0i);
+		ig = mp_mmul(ig, ig, p, p0i);
 	}
 
-#if NTRUGEN_AVX2
 	if (logn >= 3) {
 		/*
 		 * If u % 8 == 0, then gm[u + v] = gm[u]*(gx^v) for v = 1..7,
@@ -181,32 +217,32 @@ mp_mkgmigm(unsigned logn, uint32_t *restrict gm, uint32_t *restrict igm,
 		 */
 		uint32_t gx = g;
 		for (unsigned j = 3; j < logn; j ++) {
-			gx = mp_montymul(gx, gx, p, p0i);
+			gx = mp_mmul(gx, gx, p, p0i);
 		}
 		uint32_t ya0 = mp_R(p);
 		uint32_t ya4 = gx;
-		uint32_t ya2 = mp_montymul(ya4, gx, p, p0i);;
-		uint32_t ya6 = mp_montymul(ya2, gx, p, p0i);;
-		uint32_t ya1 = mp_montymul(ya6, gx, p, p0i);;
-		uint32_t ya5 = mp_montymul(ya1, gx, p, p0i);;
-		uint32_t ya3 = mp_montymul(ya5, gx, p, p0i);;
-		uint32_t ya7 = mp_montymul(ya3, gx, p, p0i);;
+		uint32_t ya2 = mp_mmul(ya4, gx, p, p0i);;
+		uint32_t ya6 = mp_mmul(ya2, gx, p, p0i);;
+		uint32_t ya1 = mp_mmul(ya6, gx, p, p0i);;
+		uint32_t ya5 = mp_mmul(ya1, gx, p, p0i);;
+		uint32_t ya3 = mp_mmul(ya5, gx, p, p0i);;
+		uint32_t ya7 = mp_mmul(ya3, gx, p, p0i);;
 		__m256i ya = _mm256_setr_epi32(
 			ya0, ya1, ya2, ya3, ya4, ya5, ya6, ya7);
 		__m256i yg = _mm256_set1_epi32(g);
 
 		uint32_t igx = ig;
 		for (unsigned j = 3; j < logn; j ++) {
-			igx = mp_montymul(igx, igx, p, p0i);
+			igx = mp_mmul(igx, igx, p, p0i);
 		}
 		uint32_t yb0 = mp_hR(p);
 		uint32_t yb4 = mp_half(igx, p);
-		uint32_t yb2 = mp_montymul(yb4, igx, p, p0i);;
-		uint32_t yb6 = mp_montymul(yb2, igx, p, p0i);;
-		uint32_t yb1 = mp_montymul(yb6, igx, p, p0i);;
-		uint32_t yb5 = mp_montymul(yb1, igx, p, p0i);;
-		uint32_t yb3 = mp_montymul(yb5, igx, p, p0i);;
-		uint32_t yb7 = mp_montymul(yb3, igx, p, p0i);;
+		uint32_t yb2 = mp_mmul(yb4, igx, p, p0i);;
+		uint32_t yb6 = mp_mmul(yb2, igx, p, p0i);;
+		uint32_t yb1 = mp_mmul(yb6, igx, p, p0i);;
+		uint32_t yb5 = mp_mmul(yb1, igx, p, p0i);;
+		uint32_t yb3 = mp_mmul(yb5, igx, p, p0i);;
+		uint32_t yb7 = mp_mmul(yb3, igx, p, p0i);;
 		__m256i yb = _mm256_setr_epi32(
 			yb0, yb1, yb2, yb3, yb4, yb5, yb6, yb7);
 		__m256i yig = _mm256_set1_epi32(ig);
@@ -214,58 +250,41 @@ mp_mkgmigm(unsigned logn, uint32_t *restrict gm, uint32_t *restrict igm,
 		unsigned k = 10 - logn;
 		__m256i yp = _mm256_set1_epi32(p);
 		__m256i yp0i = _mm256_set1_epi32(p0i);
-		size_t u = 0;
+		size_t i = 0;
 		for (;;) {
-			size_t v = REV10[u << k];
+			size_t j = REV10[i << k];
 			_mm256_storeu_si256(
-				(__m256i *)(gm + v), ya);
+				(__m256i *)(gm + j), ya);
 			_mm256_storeu_si256(
-				(__m256i *)(igm + v), yb);
-			u ++;
-			if (u >= (n >> 3)) {
+				(__m256i *)(igm + j), yb);
+			i ++;
+			if (i >= (n >> 3)) {
 				break;
 			}
-			ya = mp_montymul_x8(ya, yg, yp, yp0i);
-			yb = mp_montymul_x8(yb, yig, yp, yp0i);
+			ya = mp_mmul_x8(ya, yg, yp, yp0i);
+			yb = mp_mmul_x8(yb, yig, yp, yp0i);
 		}
 	} else {
 		unsigned k = 10 - logn;
 		uint32_t x1 = mp_R(p);
 		uint32_t x2 = mp_hR(p);
-		size_t u = 0;
+		size_t i = 0;
 		for (;;) {
-			size_t v = REV10[u << k];
-			gm[v] = x1;
-			igm[v] = x2;
-			u ++;
-			if (u >= n) {
+			size_t j = REV10[i << k];
+			gm[j] = x1;
+			igm[j] = x2;
+			i ++;
+			if (i >= n) {
 				break;
 			}
-			x1 = mp_montymul(x1, g, p, p0i);
-			x2 = mp_montymul(x2, ig, p, p0i);
+			x1 = mp_mmul(x1, g, p, p0i);
+			x2 = mp_mmul(x2, ig, p, p0i);
 		}
 	}
-#else // NTRUGEN_AVX2
-	unsigned k = 10 - logn;
-	uint32_t x1 = mp_R(p);
-	uint32_t x2 = mp_hR(p);
-	size_t u = 0;
-	for (;;) {
-		size_t v = REV10[u << k];
-		gm[v] = x1;
-		igm[v] = x2;
-		u ++;
-		if (u >= n) {
-			break;
-		}
-		x1 = mp_montymul(x1, g, p, p0i);
-		x2 = mp_montymul(x2, ig, p, p0i);
-	}
-#endif // NTRUGEN_AVX2
 }
+#endif
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 mp_mkgm(unsigned logn, uint32_t *restrict gm,
 	uint32_t g, uint32_t p, uint32_t p0i)
@@ -273,23 +292,47 @@ mp_mkgm(unsigned logn, uint32_t *restrict gm,
 	size_t n = (size_t)1 << logn;
 
 	for (unsigned j = logn; j < 10; j ++) {
-		g = mp_montymul(g, g, p, p0i);
+		g = mp_mmul(g, g, p, p0i);
+	}
+	unsigned k = 10 - logn;
+	uint32_t x1 = mp_R(p);
+	size_t i = 0;
+	for (;;) {
+		size_t j = REV10[i << k];
+		gm[j] = x1;
+		i ++;
+		if (i >= n) {
+			break;
+		}
+		x1 = mp_mmul(x1, g, p, p0i);
+	}
+}
+
+#if FNDSA_AVX2
+TARGET_AVX2
+void
+avx2_mp_mkgm(unsigned logn, uint32_t *restrict gm,
+	uint32_t g, uint32_t p, uint32_t p0i)
+{
+	size_t n = (size_t)1 << logn;
+
+	for (unsigned j = logn; j < 10; j ++) {
+		g = mp_mmul(g, g, p, p0i);
 	}
 
-#if NTRUGEN_AVX2
 	if (logn >= 3) {
 		uint32_t gx = g;
 		for (unsigned j = 3; j < logn; j ++) {
-			gx = mp_montymul(gx, gx, p, p0i);
+			gx = mp_mmul(gx, gx, p, p0i);
 		}
 		uint32_t ya0 = mp_R(p);
 		uint32_t ya4 = gx;
-		uint32_t ya2 = mp_montymul(ya4, gx, p, p0i);;
-		uint32_t ya6 = mp_montymul(ya2, gx, p, p0i);;
-		uint32_t ya1 = mp_montymul(ya6, gx, p, p0i);;
-		uint32_t ya5 = mp_montymul(ya1, gx, p, p0i);;
-		uint32_t ya3 = mp_montymul(ya5, gx, p, p0i);;
-		uint32_t ya7 = mp_montymul(ya3, gx, p, p0i);;
+		uint32_t ya2 = mp_mmul(ya4, gx, p, p0i);;
+		uint32_t ya6 = mp_mmul(ya2, gx, p, p0i);;
+		uint32_t ya1 = mp_mmul(ya6, gx, p, p0i);;
+		uint32_t ya5 = mp_mmul(ya1, gx, p, p0i);;
+		uint32_t ya3 = mp_mmul(ya5, gx, p, p0i);;
+		uint32_t ya7 = mp_mmul(ya3, gx, p, p0i);;
 		__m256i ya = _mm256_setr_epi32(
 			ya0, ya1, ya2, ya3, ya4, ya5, ya6, ya7);
 		__m256i yg = _mm256_set1_epi32(g);
@@ -297,63 +340,35 @@ mp_mkgm(unsigned logn, uint32_t *restrict gm,
 		unsigned k = 10 - logn;
 		__m256i yp = _mm256_set1_epi32(p);
 		__m256i yp0i = _mm256_set1_epi32(p0i);
-		size_t u = 0;
+		size_t i = 0;
 		for (;;) {
-			size_t v = REV10[u << k];
+			size_t j = REV10[i << k];
 			_mm256_storeu_si256(
-				(__m256i *)(gm + v), ya);
-			u ++;
-			if (u >= (n >> 3)) {
+				(__m256i *)(gm + j), ya);
+			i ++;
+			if (i >= (n >> 3)) {
 				break;
 			}
-			ya = mp_montymul_x8(ya, yg, yp, yp0i);
+			ya = mp_mmul_x8(ya, yg, yp, yp0i);
 		}
 	} else {
 		unsigned k = 10 - logn;
 		uint32_t x1 = mp_R(p);
-		size_t u = 0;
+		size_t i = 0;
 		for (;;) {
-			size_t v = REV10[u << k];
-			gm[v] = x1;
-			u ++;
-			if (u >= n) {
+			size_t j = REV10[i << k];
+			gm[j] = x1;
+			i ++;
+			if (i >= n) {
 				break;
 			}
-			x1 = mp_montymul(x1, g, p, p0i);
+			x1 = mp_mmul(x1, g, p, p0i);
 		}
 	}
-#else // NTRUGEN_AVX2
-	unsigned k = 10 - logn;
-	uint32_t x1 = mp_R(p);
-	size_t u = 0;
-	for (;;) {
-		size_t v = REV10[u << k];
-		gm[v] = x1;
-		u ++;
-		if (u >= n) {
-			break;
-		}
-		x1 = mp_montymul(x1, g, p, p0i);
-	}
-#endif // NTRUGEN_AVX2
 }
+#endif
 
-/* see ng_inner.h */
-void
-mp_mkgm7(uint32_t *restrict gm, uint32_t g, uint32_t p, uint32_t p0i)
-{
-	size_t n = 128;
-	unsigned k = 3;
-	uint32_t x1 = mp_R(p);
-	for (size_t u = 0; u < n; u ++) {
-		size_t v = REV10[u << k];
-		gm[v] = x1;
-		x1 = mp_montymul(x1, g, p, p0i);
-	}
-}
-
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 mp_mkigm(unsigned logn, uint32_t *restrict igm,
 	uint32_t ig, uint32_t p, uint32_t p0i)
@@ -361,23 +376,46 @@ mp_mkigm(unsigned logn, uint32_t *restrict igm,
 	size_t n = (size_t)1 << logn;
 
 	for (unsigned j = logn; j < 10; j ++) {
-		ig = mp_montymul(ig, ig, p, p0i);
+		ig = mp_mmul(ig, ig, p, p0i);
 	}
+	unsigned k = 10 - logn;
+	uint32_t x2 = mp_hR(p);
+	size_t i = 0;
+	for (;;) {
+		size_t j = REV10[i << k];
+		igm[j] = x2;
+		i ++;
+		if (i >= n) {
+			break;
+		}
+		x2 = mp_mmul(x2, ig, p, p0i);
+	}
+}
 
-#if NTRUGEN_AVX2
+#if FNDSA_AVX2
+TARGET_AVX2
+void
+avx2_mp_mkigm(unsigned logn, uint32_t *restrict igm,
+	uint32_t ig, uint32_t p, uint32_t p0i)
+{
+	size_t n = (size_t)1 << logn;
+
+	for (unsigned j = logn; j < 10; j ++) {
+		ig = mp_mmul(ig, ig, p, p0i);
+	}
 	if (logn >= 3) {
 		uint32_t igx = ig;
 		for (unsigned j = 3; j < logn; j ++) {
-			igx = mp_montymul(igx, igx, p, p0i);
+			igx = mp_mmul(igx, igx, p, p0i);
 		}
 		uint32_t yb0 = mp_hR(p);
 		uint32_t yb4 = mp_half(igx, p);
-		uint32_t yb2 = mp_montymul(yb4, igx, p, p0i);;
-		uint32_t yb6 = mp_montymul(yb2, igx, p, p0i);;
-		uint32_t yb1 = mp_montymul(yb6, igx, p, p0i);;
-		uint32_t yb5 = mp_montymul(yb1, igx, p, p0i);;
-		uint32_t yb3 = mp_montymul(yb5, igx, p, p0i);;
-		uint32_t yb7 = mp_montymul(yb3, igx, p, p0i);;
+		uint32_t yb2 = mp_mmul(yb4, igx, p, p0i);;
+		uint32_t yb6 = mp_mmul(yb2, igx, p, p0i);;
+		uint32_t yb1 = mp_mmul(yb6, igx, p, p0i);;
+		uint32_t yb5 = mp_mmul(yb1, igx, p, p0i);;
+		uint32_t yb3 = mp_mmul(yb5, igx, p, p0i);;
+		uint32_t yb7 = mp_mmul(yb3, igx, p, p0i);;
 		__m256i yb = _mm256_setr_epi32(
 			yb0, yb1, yb2, yb3, yb4, yb5, yb6, yb7);
 		__m256i yig = _mm256_set1_epi32(ig);
@@ -385,48 +423,35 @@ mp_mkigm(unsigned logn, uint32_t *restrict igm,
 		unsigned k = 10 - logn;
 		__m256i yp = _mm256_set1_epi32(p);
 		__m256i yp0i = _mm256_set1_epi32(p0i);
-		size_t u = 0;
+		size_t i = 0;
 		for (;;) {
-			size_t v = REV10[u << k];
+			size_t j = REV10[i << k];
 			_mm256_storeu_si256(
-				(__m256i *)(igm + v), yb);
-			u ++;
-			if (u >= (n >> 3)) {
+				(__m256i *)(igm + j), yb);
+			i ++;
+			if (i >= (n >> 3)) {
 				break;
 			}
-			yb = mp_montymul_x8(yb, yig, yp, yp0i);
+			yb = mp_mmul_x8(yb, yig, yp, yp0i);
 		}
 	} else {
 		unsigned k = 10 - logn;
 		uint32_t x2 = mp_hR(p);
-		size_t u = 0;
+		size_t i = 0;
 		for (;;) {
-			size_t v = REV10[u << k];
-			igm[v] = x2;
-			u ++;
-			if (u >= n) {
+			size_t j = REV10[i << k];
+			igm[j] = x2;
+			i ++;
+			if (i >= n) {
 				break;
 			}
-			x2 = mp_montymul(x2, ig, p, p0i);
+			x2 = mp_mmul(x2, ig, p, p0i);
 		}
 	}
-#else // NTRUGEN_AVX2
-	unsigned k = 10 - logn;
-	uint32_t x2 = mp_hR(p);
-	size_t u = 0;
-	for (;;) {
-		size_t v = REV10[u << k];
-		igm[v] = x2;
-		u ++;
-		if (u >= n) {
-			break;
-		}
-		x2 = mp_montymul(x2, ig, p, p0i);
-	}
-#endif // NTRUGEN_AVX2
 }
+#endif
 
-#if NTRUGEN_AVX2
+#if FNDSA_AVX2
 TARGET_AVX2
 static inline __m256i
 mp_NTT8(__m256i ya, const uint32_t *restrict gm, size_t k,
@@ -443,7 +468,7 @@ mp_NTT8(__m256i ya, const uint32_t *restrict gm, size_t k,
 	yt2 = _mm256_shuffle_epi32(ya, 0x72);
 	/* yg0 <- g1:g1:g1:g1:g1:g1:g1:g1 */
 	__m256i yg0 = _mm256_set1_epi32(gm[k]);
-	yt2 = mp_montymul_x4(yt2, yg0, yp, yp0i);
+	yt2 = mp_mmul_x4(yt2, yg0, yp, yp0i);
 	ya0 = mp_add_x8(yt1, yt2, yp);
 	ya1 = mp_sub_x8(yt1, yt2, yp);
 
@@ -460,7 +485,7 @@ mp_NTT8(__m256i ya, const uint32_t *restrict gm, size_t k,
 		gm[(k << 1) + 0], gm[(k << 1) + 0],
 		gm[(k << 1) + 1], gm[(k << 1) + 1],
 		gm[(k << 1) + 1], gm[(k << 1) + 1]);
-	yt2 = mp_montymul_x4(yt2, yg1, yp, yp0i);
+	yt2 = mp_mmul_x4(yt2, yg1, yp, yp0i);
 	ya0 = mp_add_x8(yt1, yt2, yp);
 	ya1 = mp_sub_x8(yt1, yt2, yp);
 
@@ -477,7 +502,7 @@ mp_NTT8(__m256i ya, const uint32_t *restrict gm, size_t k,
 		gm[(k << 2) + 1], gm[(k << 2) + 1],
 		gm[(k << 2) + 2], gm[(k << 2) + 2],
 		gm[(k << 2) + 3], gm[(k << 2) + 3]);
-	yt2 = mp_montymul_x4(yt2, yg2, yp, yp0i);
+	yt2 = mp_mmul_x4(yt2, yg2, yp, yp0i);
 	ya0 = mp_add_x8(yt1, yt2, yp);
 	ya1 = mp_sub_x8(yt1, yt2, yp);
 
@@ -504,7 +529,7 @@ mp_iNTT8(__m256i ya, const uint32_t *restrict igm, size_t k,
 		igm[(k << 2) + 2], igm[(k << 2) + 2],
 		igm[(k << 2) + 3], igm[(k << 2) + 3]);
 	ya0 = mp_half_x8(mp_add_x8(yt1, yt2, yp), yp);
-	ya1 = mp_montymul_x4(mp_sub_x8(yt1, yt2, yp), yg2, yp, yp0i);
+	ya1 = mp_mmul_x4(mp_sub_x8(yt1, yt2, yp), yg2, yp, yp0i);
 
 	/* yt1 <- a0:--:a1:--:a4:--:a5:--
 	   yt2 <- a2:--:a3:--:a6:--:a7:-- */
@@ -516,7 +541,7 @@ mp_iNTT8(__m256i ya, const uint32_t *restrict igm, size_t k,
 		igm[(k << 1) + 1], igm[(k << 1) + 1],
 		igm[(k << 1) + 1], igm[(k << 1) + 1]);
 	ya0 = mp_half_x8(mp_add_x8(yt1, yt2, yp), yp);
-	ya1 = mp_montymul_x4(mp_sub_x8(yt1, yt2, yp), yg1, yp, yp0i);
+	ya1 = mp_mmul_x4(mp_sub_x8(yt1, yt2, yp), yg1, yp, yp0i);
 
 	/* yt1 <- a0:--:a1:--:a2:--:a3:--
 	   yt2 <- a4:--:a5:--:a6:--:a7:-- */
@@ -524,7 +549,7 @@ mp_iNTT8(__m256i ya, const uint32_t *restrict igm, size_t k,
 	yt2 = _mm256_permute2x128_si256(ya0, ya1, 0x31);
 	__m256i yg0 = _mm256_set1_epi32(igm[k]);
 	ya0 = mp_half_x8(mp_add_x8(yt1, yt2, yp), yp);
-	ya1 = mp_montymul_x4(mp_sub_x8(yt1, yt2, yp), yg0, yp, yp0i);
+	ya1 = mp_mmul_x4(mp_sub_x8(yt1, yt2, yp), yg0, yp, yp0i);
 
 	/* yt1 <- a0:--:a1:--:a4:--:a5:--
 	   yt2 <- a2:--:a3:--:a6:--:a7:-- */
@@ -535,18 +560,138 @@ mp_iNTT8(__m256i ya, const uint32_t *restrict igm, size_t k,
 	ya = _mm256_shuffle_epi32(yt1, 0xD8);
 	return ya;
 }
-#endif // NTRUGEN_AVX2
+#endif
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 mp_NTT(unsigned logn, uint32_t *restrict a, const uint32_t *restrict gm,
+	uint32_t p, uint32_t p0i)
+{
+	/*
+	 * On small, non-superscalar platforms where memory accesses do
+	 * not occur in parallel with computations, it is beneficial to
+	 * perform two NTT layers at the same time, to reduce the number
+	 * of memory accesses.
+	 */
+
+	if (logn == 0) {
+		return;
+	}
+	if (logn == 1) {
+		uint32_t s = gm[1];
+		uint32_t x0 = a[0];
+		uint32_t x1 = mp_mmul(a[1], s, p, p0i);
+		a[0] = mp_add(x0, x1, p);
+		a[1] = mp_sub(x0, x1, p);
+		return;
+	}
+	size_t t;
+	unsigned lm;
+
+	if ((logn & 1) != 0) {
+		t = (size_t)1 << (logn - 1);
+		uint32_t s = gm[1];
+		for (size_t i = 0; i < t; i ++) {
+			uint32_t x0 = a[i];
+			uint32_t x1 = mp_mmul(a[i + t], s, p, p0i);
+			a[i] = mp_add(x0, x1, p);
+			a[i + t] = mp_sub(x0, x1, p);
+		}
+		lm = 1;
+	} else {
+		t = (size_t)1 << logn;
+		lm = 0;
+	}
+
+	for (; (lm + 3) < logn; lm += 2) {
+		size_t m = (size_t)1 << lm;
+		size_t ht = t >> 1;
+		size_t qt = ht >> 1;
+		size_t j0 = 0;
+		for (size_t i = 0; i < m; i ++) {
+			uint32_t s = gm[i + m];
+			uint32_t s0 = gm[((i + m) << 1) + 0];
+			uint32_t s1 = gm[((i + m) << 1) + 1];
+			for (size_t j = 0; j < qt; j ++) {
+				size_t k0 = j0 + j;
+				size_t k1 = k0 + qt;
+				size_t k2 = k0 + ht;
+				size_t k3 = k0 + ht + qt;
+				uint32_t x0 = a[k0];
+				uint32_t x1 = a[k1];
+				uint32_t x2 = a[k2];
+				uint32_t x3 = a[k3];
+				uint32_t tt;
+
+				tt = mp_mmul(x2, s, p, p0i);
+				x2 = mp_sub(x0, tt, p);
+				x0 = mp_add(x0, tt, p);
+
+				tt = mp_mmul(x3, s, p, p0i);
+				x3 = mp_sub(x1, tt, p);
+				x1 = mp_add(x1, tt, p);
+
+				tt = mp_mmul(x1, s0, p, p0i);
+				x1 = mp_sub(x0, tt, p);
+				x0 = mp_add(x0, tt, p);
+
+				tt = mp_mmul(x3, s1, p, p0i);
+				x3 = mp_sub(x2, tt, p);
+				x2 = mp_add(x2, tt, p);
+
+				a[k0] = x0;
+				a[k1] = x1;
+				a[k2] = x2;
+				a[k3] = x3;
+			}
+			j0 += t;
+		}
+		t = qt;
+	}
+
+	size_t m = (size_t)1 << (logn - 2);
+	for (size_t i = 0; i < m; i ++) {
+		uint32_t s = gm[i + m];
+		uint32_t s0 = gm[((i + m) << 1) + 0];
+		uint32_t s1 = gm[((i + m) << 1) + 1];
+		uint32_t x0 = a[(i << 2) + 0];
+		uint32_t x1 = a[(i << 2) + 1];
+		uint32_t x2 = a[(i << 2) + 2];
+		uint32_t x3 = a[(i << 2) + 3];
+		uint32_t tt;
+
+		tt = mp_mmul(x2, s, p, p0i);
+		x2 = mp_sub(x0, tt, p);
+		x0 = mp_add(x0, tt, p);
+
+		tt = mp_mmul(x3, s, p, p0i);
+		x3 = mp_sub(x1, tt, p);
+		x1 = mp_add(x1, tt, p);
+
+		tt = mp_mmul(x1, s0, p, p0i);
+		x1 = mp_sub(x0, tt, p);
+		x0 = mp_add(x0, tt, p);
+
+		tt = mp_mmul(x3, s1, p, p0i);
+		x3 = mp_sub(x2, tt, p);
+		x2 = mp_add(x2, tt, p);
+
+		a[(i << 2) + 0] = x0;
+		a[(i << 2) + 1] = x1;
+		a[(i << 2) + 2] = x2;
+		a[(i << 2) + 3] = x3;
+	}
+}
+
+#if FNDSA_AVX2
+TARGET_AVX2
+void
+avx2_mp_NTT(unsigned logn, uint32_t *restrict a, const uint32_t *restrict gm,
 	uint32_t p, uint32_t p0i)
 {
 	if (logn == 0) {
 		return;
 	}
-#if NTRUGEN_AVX2
 	switch (logn) {
 		uint32_t x1, x2, s;
 		size_t t, n;
@@ -554,26 +699,26 @@ mp_NTT(unsigned logn, uint32_t *restrict a, const uint32_t *restrict gm,
 
 	case 1:
 		x1 = a[0];
-		x2 = mp_montymul(a[1], gm[1], p, p0i);
+		x2 = mp_mmul(a[1], gm[1], p, p0i);
 		a[0] = mp_add(x1, x2, p);
 		a[1] = mp_sub(x1, x2, p);
 		return;
 	case 2:
 		s = gm[1];
 		x1 = a[0];
-		x2 = mp_montymul(a[2], s, p, p0i);
+		x2 = mp_mmul(a[2], s, p, p0i);
 		a[0] = mp_add(x1, x2, p);
 		a[2] = mp_sub(x1, x2, p);
 		x1 = a[1];
-		x2 = mp_montymul(a[3], s, p, p0i);
+		x2 = mp_mmul(a[3], s, p, p0i);
 		a[1] = mp_add(x1, x2, p);
 		a[3] = mp_sub(x1, x2, p);
 		x1 = a[0];
-		x2 = mp_montymul(a[1], gm[2], p, p0i);
+		x2 = mp_mmul(a[1], gm[2], p, p0i);
 		a[0] = mp_add(x1, x2, p);
 		a[1] = mp_sub(x1, x2, p);
 		x1 = a[2];
-		x2 = mp_montymul(a[3], gm[3], p, p0i);
+		x2 = mp_mmul(a[3], gm[3], p, p0i);
 		a[2] = mp_add(x1, x2, p);
 		a[3] = mp_sub(x1, x2, p);
 		return;
@@ -585,60 +730,39 @@ mp_NTT(unsigned logn, uint32_t *restrict a, const uint32_t *restrict gm,
 		for (unsigned lm = 0; lm < (logn - 3); lm ++) {
 			size_t m = (size_t)1 << lm;
 			size_t ht = t >> 1;
-			size_t v0 = 0;
-			for (size_t u = 0; u < m; u ++) {
-				__m256i ys = _mm256_set1_epi32(gm[u + m]);
-				for (size_t v = 0; v < ht; v += 8) {
-					size_t k1 = v0 + v;
+			size_t j0 = 0;
+			for (size_t i = 0; i < m; i ++) {
+				__m256i ys = _mm256_set1_epi32(gm[i + m]);
+				for (size_t j = 0; j < ht; j += 8) {
+					size_t k1 = j0 + j;
 					size_t k2 = k1 + ht;
 					__m256i *a1 = (__m256i *)(a + k1);
 					__m256i *a2 = (__m256i *)(a + k2);
 					__m256i y1 = _mm256_loadu_si256(a1);
 					__m256i y2 = _mm256_loadu_si256(a2);
-					y2 = mp_montymul_x8(y2, ys, yp, yp0i);
+					y2 = mp_mmul_x8(y2, ys, yp, yp0i);
 					_mm256_storeu_si256(a1,
 						mp_add_x8(y1, y2, yp));
 					_mm256_storeu_si256(a2,
 						mp_sub_x8(y1, y2, yp));
 				}
-				v0 += t;
+				j0 += t;
 			}
 			t = ht;
 		}
 		size_t m = n >> 3;
-		for (size_t u = 0; u < m; u ++) {
-			uint32_t *za = a + (u << 3);
+		for (size_t i = 0; i < m; i ++) {
+			uint32_t *za = a + (i << 3);
 			__m256i ya = _mm256_loadu_si256((__m256i *)za);
-			ya = mp_NTT8(ya, gm, u + m, yp, yp0i);
+			ya = mp_NTT8(ya, gm, i + m, yp, yp0i);
 			_mm256_storeu_si256((__m256i *)za, ya);
 		}
 		return;
 	}
-#else // NTRUGEN_AVX2
-	size_t t = (size_t)1 << logn;
-	for (unsigned lm = 0; lm < logn; lm ++) {
-		size_t m = (size_t)1 << lm;
-		size_t ht = t >> 1;
-		size_t v0 = 0;
-		for (size_t u = 0; u < m; u ++) {
-			uint32_t s = gm[u + m];
-			for (size_t v = 0; v < ht; v ++) {
-				size_t k1 = v0 + v;
-				size_t k2 = k1 + ht;
-				uint32_t x1 = a[k1];
-				uint32_t x2 = mp_montymul(a[k2], s, p, p0i);
-				a[k1] = mp_add(x1, x2, p);
-				a[k2] = mp_sub(x1, x2, p);
-			}
-			v0 += t;
-		}
-		t = ht;
-	}
-#endif // NTRUGEN_AVX2
 }
+#endif
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 mp_iNTT(unsigned logn, uint32_t *restrict a, const uint32_t *restrict igm,
 	uint32_t p, uint32_t p0i)
@@ -646,7 +770,118 @@ mp_iNTT(unsigned logn, uint32_t *restrict a, const uint32_t *restrict igm,
 	if (logn == 0) {
 		return;
 	}
-#if NTRUGEN_AVX2
+	if (logn == 1) {
+		uint32_t s = igm[1];
+		uint32_t x0 = a[0];
+		uint32_t x1 = a[1];
+		a[0] = mp_half(mp_add(x0, x1, p), p);
+		a[1] = mp_mmul(mp_sub(x0, x1, p), s, p, p0i);
+		return;
+	}
+
+	size_t qn = (size_t)1 << (logn - 2);
+	for (size_t i = 0; i < qn; i ++) {
+		uint32_t s0 = igm[((i + qn) << 1) + 0];
+		uint32_t s1 = igm[((i + qn) << 1) + 1];
+		uint32_t s = igm[i + qn];
+
+		uint32_t x0 = a[(i << 2) + 0];
+		uint32_t x1 = a[(i << 2) + 1];
+		uint32_t x2 = a[(i << 2) + 2];
+		uint32_t x3 = a[(i << 2) + 3];
+		uint32_t tt;
+
+		tt = mp_sub(x0, x1, p);
+		x0 = mp_half(mp_add(x0, x1, p), p);
+		x1 = mp_mmul(tt, s0, p, p0i);
+
+		tt = mp_sub(x2, x3, p);
+		x2 = mp_half(mp_add(x2, x3, p), p);
+		x3 = mp_mmul(tt, s1, p, p0i);
+
+		tt = mp_sub(x0, x2, p);
+		x0 = mp_half(mp_add(x0, x2, p), p);
+		x2 = mp_mmul(tt, s, p, p0i);
+
+		tt = mp_sub(x1, x3, p);
+		x1 = mp_half(mp_add(x1, x3, p), p);
+		x3 = mp_mmul(tt, s, p, p0i);
+
+		a[(i << 2) + 0] = x0;
+		a[(i << 2) + 1] = x1;
+		a[(i << 2) + 2] = x2;
+		a[(i << 2) + 3] = x3;
+	}
+
+	size_t t = 4;
+	for (unsigned lm = 2; (lm + 1) < logn; lm += 2) {
+		size_t hm = (size_t)1 << (logn - 1 - lm);
+		size_t qm = hm >> 1;
+		size_t dt = t << 1;
+		size_t ft = t << 2;
+		size_t j0 = 0;
+		for (size_t i = 0; i < qm; i ++) {
+			uint32_t s0 = igm[((i + qm) << 1) + 0];
+			uint32_t s1 = igm[((i + qm) << 1) + 1];
+			uint32_t s = igm[i + qm];
+			for (size_t j = 0; j < t; j ++) {
+				size_t k0 = j0 + j;
+				size_t k1 = k0 + t;
+				size_t k2 = k0 + dt;
+				size_t k3 = k0 + t + dt;
+				uint32_t x0 = a[k0];
+				uint32_t x1 = a[k1];
+				uint32_t x2 = a[k2];
+				uint32_t x3 = a[k3];
+				uint32_t tt;
+
+				tt = mp_sub(x0, x1, p);
+				x0 = mp_half(mp_add(x0, x1, p), p);
+				x1 = mp_mmul(tt, s0, p, p0i);
+
+				tt = mp_sub(x2, x3, p);
+				x2 = mp_half(mp_add(x2, x3, p), p);
+				x3 = mp_mmul(tt, s1, p, p0i);
+
+				tt = mp_sub(x0, x2, p);
+				x0 = mp_half(mp_add(x0, x2, p), p);
+				x2 = mp_mmul(tt, s, p, p0i);
+
+				tt = mp_sub(x1, x3, p);
+				x1 = mp_half(mp_add(x1, x3, p), p);
+				x3 = mp_mmul(tt, s, p, p0i);
+
+				a[k0] = x0;
+				a[k1] = x1;
+				a[k2] = x2;
+				a[k3] = x3;
+			}
+			j0 += ft;
+		}
+		t = ft;
+	}
+
+	if ((logn & 1) != 0) {
+		size_t hn = (size_t)1 << (logn - 1);
+		uint32_t s = igm[1];
+		for (size_t i = 0; i < hn; i ++) {
+			uint32_t x0 = a[i];
+			uint32_t x1 = a[i + hn];
+			a[i] = mp_half(mp_add(x0, x1, p), p);
+			a[i + hn] = mp_mmul(mp_sub(x0, x1, p), s, p, p0i);
+		}
+	}
+}
+
+#if FNDSA_AVX2
+TARGET_AVX2
+void
+avx2_mp_iNTT(unsigned logn, uint32_t *restrict a, const uint32_t *restrict igm,
+	uint32_t p, uint32_t p0i)
+{
+	if (logn == 0) {
+		return;
+	}
 	switch (logn) {
 		uint32_t x1, x2, s;
 		size_t t, n;
@@ -656,47 +891,47 @@ mp_iNTT(unsigned logn, uint32_t *restrict a, const uint32_t *restrict igm,
 		x1 = a[0];
 		x2 = a[1];
 		a[0] = mp_half(mp_add(x1, x2, p), p);
-		a[1] = mp_montymul(mp_sub(x1, x2, p), igm[1], p, p0i);
+		a[1] = mp_mmul(mp_sub(x1, x2, p), igm[1], p, p0i);
 		return;
 	case 2:
 		x1 = a[0];
 		x2 = a[1];
 		a[0] = mp_half(mp_add(x1, x2, p), p);
-		a[1] = mp_montymul(mp_sub(x1, x2, p), igm[2], p, p0i);
+		a[1] = mp_mmul(mp_sub(x1, x2, p), igm[2], p, p0i);
 		x1 = a[2];
 		x2 = a[3];
 		a[2] = mp_half(mp_add(x1, x2, p), p);
-		a[3] = mp_montymul(mp_sub(x1, x2, p), igm[3], p, p0i);
+		a[3] = mp_mmul(mp_sub(x1, x2, p), igm[3], p, p0i);
 		s = igm[1];
 		x1 = a[0];
 		x2 = a[2];
 		a[0] = mp_half(mp_add(x1, x2, p), p);
-		a[2] = mp_montymul(mp_sub(x1, x2, p), s, p, p0i);
+		a[2] = mp_mmul(mp_sub(x1, x2, p), s, p, p0i);
 		x1 = a[1];
 		x2 = a[3];
 		a[1] = mp_half(mp_add(x1, x2, p), p);
-		a[3] = mp_montymul(mp_sub(x1, x2, p), s, p, p0i);
+		a[3] = mp_mmul(mp_sub(x1, x2, p), s, p, p0i);
 		return;
 	default:
 		yp = _mm256_set1_epi32(p);
 		yp0i = _mm256_set1_epi32(p0i);
 		n = (size_t)1 << logn;
 		size_t m = n >> 3;
-		for (size_t u = 0; u < m; u ++) {
-			uint32_t *za = a + (u << 3);
+		for (size_t i = 0; i < m; i ++) {
+			uint32_t *za = a + (i << 3);
 			__m256i ya = _mm256_loadu_si256((__m256i *)za);
-			ya = mp_iNTT8(ya, igm, u + m, yp, yp0i);
+			ya = mp_iNTT8(ya, igm, i + m, yp, yp0i);
 			_mm256_storeu_si256((__m256i *)za, ya);
 		}
 		t = 8;
 		for (unsigned lm = 3; lm < logn; lm ++) {
 			size_t hm = (size_t)1 << (logn - 1 - lm);
 			size_t dt = t << 1;
-			size_t v0 = 0;
-			for (size_t u = 0; u < hm; u ++) {
-				__m256i ys = _mm256_set1_epi32(igm[u + hm]);
-				for (size_t v = 0; v < t; v += 8) {
-					size_t k1 = v0 + v;
+			size_t j0 = 0;
+			for (size_t i = 0; i < hm; i ++) {
+				__m256i ys = _mm256_set1_epi32(igm[i + hm]);
+				for (size_t j = 0; j < t; j += 8) {
+					size_t k1 = j0 + j;
 					size_t k2 = k1 + t;
 					__m256i *a1 = (__m256i *)(a + k1);
 					__m256i *a2 = (__m256i *)(a + k2);
@@ -704,41 +939,21 @@ mp_iNTT(unsigned logn, uint32_t *restrict a, const uint32_t *restrict igm,
 					__m256i y2 = _mm256_loadu_si256(a2);
 					_mm256_storeu_si256(a1, mp_half_x8(
 						mp_add_x8(y1, y2, yp), yp));
-					_mm256_storeu_si256(a2, mp_montymul_x8(
+					_mm256_storeu_si256(a2, mp_mmul_x8(
 						mp_sub_x8(y1, y2, yp),
 						ys, yp, yp0i));
 				}
-				v0 += dt;
+				j0 += dt;
 			}
 			t = dt;
 		}
 		return;
 	}
-#else // NTRUGEN_AVX2
-	size_t t = 1;
-	for (unsigned lm = 0; lm < logn; lm ++) {
-		size_t hm = (size_t)1 << (logn - 1 - lm);
-		size_t dt = t << 1;
-		size_t v0 = 0;
-		for (size_t u = 0; u < hm; u ++) {
-			uint32_t s = igm[u + hm];
-			for (size_t v = 0; v < t; v ++) {
-				size_t k1 = v0 + v;
-				size_t k2 = k1 + t;
-				uint32_t x1 = a[k1];
-				uint32_t x2 = a[k2];
-				a[k1] = mp_half(mp_add(x1, x2, p), p);
-				a[k2] = mp_montymul(
-					mp_sub(x1, x2, p), s, p, p0i);
-			}
-			v0 += dt;
-		}
-		t = dt;
-	}
-#endif // NTRUGEN_AVX2
 }
+#endif
 
-/* see ng_inner.h */
+/* see kgen_inner.h */
+ALIGN32
 const small_prime PRIMES[] = {
     { 2147473409, 2042615807,  419348484, 1790111537,  786166065,      20478 },
     { 2147389441, 1862176767, 1141604340,  677655126, 2024968256,  942807490 },
@@ -1048,20 +1263,5 @@ const small_prime PRIMES[] = {
     { 2140696577, 1318612991, 1154564043, 1249648119, 1281812338, 1631278485 },
     { 2140684289, 1872248831, 2118938259,  262551938, 1786968202,   55549365 },
     { 2140653569, 4082616319, 1285628803,   80889460,  220865202, 1452802925 },
-    { 2140594177,  999743487, 1382704526, 1592957652,  139669975,  754621876 },
-    { 2140579841,  827762687, 1601414172,    1043280, 1283241479,  868432049 },
-    { 2140569601, 1066827775, 1241785107, 1615837280, 1527749306,  716582032 },
-    { 2140567553, 2807461887, 1271173854,  308478868, 1555967545, 1677706733 },
-    { 2140557313, 2794868735, 1924690389,  870598748,   61433129,  210103227 },
-    { 2140549121,  915812351,  914841856, 1101232091, 1853042589, 1050014014 },
-    { 2140477441, 2371164159, 1750444466, 1671883855, 1913885020, 2062319628 },
-    { 2140469249, 3478452223, 1728225499,  134343014, 1041454719, 2059902640 },
-    { 2140426241, 3868479487, 1380594798, 1812066246, 2026797853, 1212120681 },
-    { 2140420097, 3008641023,  100654027,  100993678, 1430665666, 1692048952 },
-    { 2140413953, 2073305087, 1265120041,  624789355, 1980101954, 1492294345 },
-    { 2140383233,  559130623,  945242106,  782288940,  181435266,  453459249 },
-    { 2140366849, 3847448575, 1028300358,   75248903,  312878281,  294392408 },
-    { 2140354561,  592656383,  368901374, 2124984708, 1584238035,  557749653 },
-    { 2140348417, 3146981375,  495209562, 1555795152, 1821951283, 1580622851 },
     { 0, 0, 0, 0, 0, 0 }
 };

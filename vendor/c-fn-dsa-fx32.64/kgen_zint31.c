@@ -1,37 +1,23 @@
-#include "ng_inner.h"
-
-/* ==================================================================== */
 /*
- * Custom bignum implementation.
- *
- * Big integers are represented as sequences of 32-bit integers; the
- * integer values are not necessarily consecutive in RAM (a dynamically
- * provided "stride" value is added to the current word pointer, to get
- * to the next word). The "len" parameter qualifies the number of words.
- *
- * Normal representation uses 31-bit limbs; each limb is stored in a
- * 32-bit word, with the top bit (31) always cleared. Limbs are in
- * low-to-high order. Signed integers use two's complement (hence, bit 30
- * of the last limb is the sign bit).
- *
- * RNS representation of a big integer x is the sequence of values
- * x modulo p, for the primes p defined in the PRIMES[] array.
+ * Big integer support code.
  */
 
-/* see ng_inner.h */
+#include "kgen_inner.h"
+
+/* see kgen_inner.h */
 uint32_t
 zint_mul_small(uint32_t *m, size_t len, uint32_t x)
 {
 	uint32_t cc = 0;
-	for (size_t u = 0; u < len; u ++) {
-		uint64_t z = (uint64_t)m[u] * (uint64_t)x + cc;
-		m[u] = (uint32_t)z & 0x7FFFFFFF;
+	for (size_t i = 0; i < len; i ++) {
+		uint64_t z = (uint64_t)m[i] * (uint64_t)x + cc;
+		m[i] = (uint32_t)z & 0x7FFFFFFF;
 		cc = (uint32_t)(z >> 31);
 	}
 	return cc;
 }
 
-/* see ng_inner.h */
+/* see kgen_inner.h */
 uint32_t
 zint_mod_small_unsigned(const uint32_t *d, size_t len, size_t stride,
 	uint32_t p, uint32_t p0i, uint32_t R2)
@@ -45,51 +31,50 @@ zint_mod_small_unsigned(const uint32_t *d, size_t len, size_t stride,
 	uint32_t x = 0;
 	uint32_t z = mp_half(R2, p);
 	d += len * stride;
-	for (uint32_t u = len; u > 0; u --) {
+	for (uint32_t i = len; i > 0; i --) {
 		d -= stride;
 		uint32_t w = *d - p;
 		w += p & tbmask(w);
-		x = mp_montymul(x, z, p, p0i);
+		x = mp_mmul(x, z, p, p0i);
 		x = mp_add(x, w, p);
 	}
 	return x;
 }
 
-#if NTRUGEN_AVX2
-/* see ng_inner.h */
+#if FNDSA_AVX2
 TARGET_AVX2
 __m256i
-zint_mod_small_unsigned_x8(const uint32_t *d, size_t len, size_t stride,
+avx2_zint_mod_small_unsigned_x8(const uint32_t *d, size_t len, size_t stride,
 	__m256i yp, __m256i yp0i, __m256i yR2)
 {
 	__m256i yx = _mm256_setzero_si256();
 	__m256i yz = mp_half_x8(yR2, yp);
 	d += len * stride;
-	for (size_t u = len; u > 0; u --) {
+	for (size_t i = len; i > 0; i --) {
 		d -= stride;
 		__m256i yw = _mm256_sub_epi32(
 			_mm256_loadu_si256((__m256i *)d), yp);
 		yw = _mm256_add_epi32(yw,
 			_mm256_and_si256(yp, _mm256_srai_epi32(yw, 31)));
-		yx = mp_montymul_x8(yx, yz, yp, yp0i);
+		yx = mp_mmul_x8(yx, yz, yp, yp0i);
 		yx = mp_add_x8(yx, yw, yp);
 	}
 	return yx;
 }
-#endif // NTRUGEN_AVX2
+#endif
 
-/* see ng_inner.h */
+/* see kgen_inner.h */
 void
 zint_add_mul_small(uint32_t *restrict x, size_t len, size_t xstride,
 	const uint32_t *restrict y, uint32_t s)
 {
 	uint32_t cc = 0;
-	for (size_t u = 0; u < len; u ++) {
+	for (size_t i = 0; i < len; i ++) {
 		uint32_t xw, yw;
 		uint64_t z;
 
 		xw = *x;
-		yw = y[u];
+		yw = y[i];
 		z = (uint64_t)yw * (uint64_t)s + (uint64_t)xw + (uint64_t)cc;
 		*x = (uint32_t)z & 0x7FFFFFFF;
 		cc = (uint32_t)(z >> 31);
@@ -98,18 +83,10 @@ zint_add_mul_small(uint32_t *restrict x, size_t len, size_t xstride,
 	*x = cc;
 }
 
-#if NTRUGEN_AVX2
-/*
- * Like zint_add_mul_small, except that it handles eight destination integers
- * in parallel, whose start addresses are consecutive.
- *    d0 <- d0 + s0*a
- *    d1 <- d1 + s1*a
- *     ...
- *    d7 <- d7 + s7*a
- */
+#if FNDSA_AVX2
 TARGET_AVX2
 void
-zint_add_mul_small_x8(uint32_t *restrict d, size_t len, size_t dstride,
+avx2_zint_add_mul_small_x8(uint32_t *restrict d, size_t len, size_t dstride,
 	const uint32_t *restrict a, __m256i ys)
 {
 	__m256i cc0 = _mm256_setzero_si256();
@@ -118,8 +95,8 @@ zint_add_mul_small_x8(uint32_t *restrict d, size_t len, size_t dstride,
 	__m256i ys1 = _mm256_srli_epi64(ys, 32);
 	__m256i yw32 = _mm256_set1_epi64x(0xFFFFFFFF);
 	__m256i ym31 = _mm256_set1_epi32(0x7FFFFFFF);
-	for (size_t u = 0; u < len; u ++) {
-		__m256i ya = _mm256_set1_epi64x(a[u]);
+	for (size_t i = 0; i < len; i ++) {
+		__m256i ya = _mm256_set1_epi64x(a[i]);
 		__m256i z0 = _mm256_mul_epu32(ya, ys0);
 		__m256i z1 = _mm256_mul_epu32(ya, ys1);
 		__m256i yd = _mm256_loadu_si256((__m256i *)d);
@@ -138,31 +115,31 @@ zint_add_mul_small_x8(uint32_t *restrict d, size_t len, size_t dstride,
 		_mm256_and_si256(_mm256_blend_epi32(
 			cc0, _mm256_slli_epi64(cc1, 32), 0xAA), ym31));
 }
-#endif // NTRUGEN_AVX2
+#endif
 
-/* see ng_inner.h */
+/* see kgen_inner.h */
 void
 zint_norm_zero(uint32_t *restrict x, size_t len, size_t xstride,
-	const uint32_t *restrict p)
+	const uint32_t *restrict m)
 {
 	/*
-	 * Compare x with p/2. We use the shifted version of p, and p
-	 * is odd, so we really compare with (p-1)/2; we want to perform
-	 * the subtraction if and only if x > (p-1)/2.
+	 * Compare x with m/2. We use the shifted version of m, and m
+	 * is odd, so we really compare with (m-1)/2; we want to perform
+	 * the subtraction if and only if x > (m-1)/2.
 	 */
 	uint32_t r = 0;
 	uint32_t bb = 0;
 	x += len * xstride;
-	size_t u = len;
-	while (u -- > 0) {
+	size_t i = len;
+	while (i -- > 0) {
 		x -= xstride;
 		/*
 		 * Get the two words to compare in wx and wp (both over
 		 * 31 bits exactly).
 		 */
 		uint32_t wx = *x;
-		uint32_t wp = (p[u] >> 1) | (bb << 30);
-		bb = p[u] & 1;
+		uint32_t wp = (m[i] >> 1) | (bb << 30);
+		bb = m[i] & 1;
 
 		/*
 		 * We set cc to -1, 0 or 1, depending on whether wp is
@@ -179,47 +156,47 @@ zint_norm_zero(uint32_t *restrict x, size_t len, size_t xstride,
 	}
 
 	/*
-	 * At this point, r = -1, 0 or 1, depending on whether (p-1)/2
+	 * At this point, r = -1, 0 or 1, depending on whether (m-1)/2
 	 * is lower than, equal to, or greater than x. We thus want to
 	 * do the subtraction only if r = -1.
 	 */
 	uint32_t cc = 0;
-	uint32_t m = tbmask(r);
+	uint32_t s = tbmask(r);
 	for (size_t j = 0; j < len; j ++) {
 		uint32_t xw = *x;
-		uint32_t w = xw - p[j] - cc;
+		uint32_t w = xw - m[j] - cc;
 		cc = w >> 31;
-		xw ^= ((w & 0x7FFFFFFF) ^ xw) & m;
+		xw ^= ((w & 0x7FFFFFFF) ^ xw) & s;
 		*x = xw;
 		x += xstride;
 	}
 }
 
-#if NTRUGEN_AVX2
+#if FNDSA_AVX2
 TARGET_AVX2
 static void
 zint_norm_zero_x8(uint32_t *restrict x, size_t len, size_t xstride,
-	const uint32_t *restrict p)
+	const uint32_t *restrict m)
 {
 	/*
-	 * Compare x with p/2. We use the shifted version of p, and p
-	 * is odd, so we really compare with (p-1)/2; we want to perform
-	 * the subtraction if and only if x > (p-1)/2.
+	 * Compare x with m/2. We use the shifted version of m, and m
+	 * is odd, so we really compare with (m-1)/2; we want to perform
+	 * the subtraction if and only if x > (m-1)/2.
 	 */
 	__m256i yr = _mm256_setzero_si256();
 	__m256i yone = _mm256_set1_epi32(1);
 	uint32_t bb = 0;
 	x += len * xstride;
-	size_t u = len;
-	while (u -- > 0) {
+	size_t i = len;
+	while (i -- > 0) {
 		x -= xstride;
 		/*
 		 * Get the two words to compare in wx and wp (both over
 		 * 31 bits exactly).
 		 */
 		__m256i yx = _mm256_loadu_si256((__m256i *)x);
-		uint32_t wp = (p[u] >> 1) | (bb << 30);
-		bb = p[u] & 1;
+		uint32_t wp = (m[i] >> 1) | (bb << 30);
+		bb = m[i] & 1;
 
 		/*
 		 * We set cc to -1, 0 or 1, depending on whether wp is
@@ -240,7 +217,7 @@ zint_norm_zero_x8(uint32_t *restrict x, size_t len, size_t xstride,
 	}
 
 	/*
-	 * At this point, r = -1, 0 or 1, depending on whether (p-1)/2
+	 * At this point, r = -1, 0 or 1, depending on whether (m-1)/2
 	 * is lower than, equal to, or greater than x. We thus want to
 	 * do the subtraction only if r = -1.
 	 */
@@ -251,7 +228,7 @@ zint_norm_zero_x8(uint32_t *restrict x, size_t len, size_t xstride,
 		__m256i yx = _mm256_loadu_si256((__m256i *)x);
 		__m256i y = _mm256_sub_epi32(
 			_mm256_sub_epi32(yx, ycc),
-			_mm256_set1_epi32(p[j]));
+			_mm256_set1_epi32(m[j]));
 		ycc = _mm256_srli_epi32(y, 31);
 		yx = _mm256_or_si256(
 			_mm256_andnot_si256(ym, yx),
@@ -260,69 +237,49 @@ zint_norm_zero_x8(uint32_t *restrict x, size_t len, size_t xstride,
 		x += xstride;
 	}
 }
-#endif // NTRUGEN_AVX2
+#endif
 
-/* see ng_inner.h */
-TARGET_AVX2
+/* see kgen_inner.h */
 void
 zint_rebuild_CRT(uint32_t *restrict xx, size_t xlen, size_t n,
 	size_t num_sets, int normalize_signed, uint32_t *restrict tmp)
 {
 	size_t uu = 0;
 	tmp[0] = PRIMES[0].p;
-	for (size_t u = 1; u < xlen; u ++) {
+	for (size_t i = 1; i < xlen; i ++) {
 		/*
 		 * At the entry of each loop iteration:
-		 *  - the first u words of each array have been
+		 *  - the first i words of each array have been
 		 *    reassembled;
-		 *  - the first u words of tmp[] contains the
+		 *  - the first i words of tmp[] contains the
 		 * product of the prime moduli processed so far.
 		 *
 		 * We call 'q' the product of all previous primes.
 		 */
-		uint32_t p = PRIMES[u].p;
-		uint32_t p0i = PRIMES[u].p0i;
-		uint32_t R2 = PRIMES[u].R2;
-		uint32_t s = PRIMES[u].s;
-#if NTRUGEN_AVX2
-		__m256i yp = _mm256_set1_epi32(p);
-		__m256i yp0i = _mm256_set1_epi32(p0i);
-		__m256i yR2 = _mm256_set1_epi32(R2);
-		__m256i ys = _mm256_set1_epi32(s);
-#endif // NTRUGEN_AVX2
+		uint32_t p = PRIMES[i].p;
+		uint32_t p0i = PRIMES[i].p0i;
+		uint32_t R2 = PRIMES[i].R2;
+		uint32_t s = PRIMES[i].s;
 		uu += n;
 		size_t kk = 0;
 		for (size_t k = 0; k < num_sets; k ++) {
-			size_t v = 0;
-#if NTRUGEN_AVX2
-			for (; (v + 7) < n; v += 8) {
-				__m256i y1 = _mm256_loadu_si256(
-					(__m256i *)(xx + kk + uu + v));
-				__m256i y2 = zint_mod_small_unsigned_x8(
-					xx + kk + v, u, n, yp, yp0i, yR2);
-				__m256i yr = mp_montymul_x8(ys,
-					mp_sub_x8(y1, y2, yp), yp, yp0i);
-				zint_add_mul_small_x8(
-					xx + kk + v, u, n, tmp, yr);
-			}
-#endif // NTRUGEN_AVX2
-			for (; v < n; v ++) {
+			for (size_t j = 0; j < n; j ++) {
 				/*
 				 * xp = the integer x modulo the prime p for
 				 *      this iteration
 				 * xq = (x mod q) mod p
 				 */
-				uint32_t xp = xx[kk + v + uu];
+				uint32_t xp = xx[kk + j + uu];
 				uint32_t xq = zint_mod_small_unsigned(
-					xx + kk + v, u, n, p, p0i, R2);
+					xx + kk + j, i, n, p, p0i, R2);
 
 				/*
 				 * New value is:
 				 *   (x mod q) + q*(s*(xp - xq) mod p)
 				 */
-				uint32_t xr = mp_montymul(
+				uint32_t xr = mp_mmul(
 					s, mp_sub(xp, xq, p), p, p0i);
-				zint_add_mul_small(xx + kk + v, u, n, tmp, xr);
+				zint_add_mul_small(xx + kk + j, i, n, tmp, xr);
 			}
 			kk += n * xlen;
 		}
@@ -330,7 +287,7 @@ zint_rebuild_CRT(uint32_t *restrict xx, size_t xlen, size_t n,
 		/*
 		 * Update product of primes in tmp[].
 		 */
-		tmp[u] = zint_mul_small(tmp, u, p);
+		tmp[i] = zint_mul_small(tmp, i, p);
 	}
 
 	/*
@@ -339,37 +296,117 @@ zint_rebuild_CRT(uint32_t *restrict xx, size_t xlen, size_t n,
 	if (normalize_signed) {
 		size_t kk = 0;
 		for (size_t k = 0; k < num_sets; k ++) {
-			size_t v = 0;
-#if NTRUGEN_AVX2
-			for (; (v + 7) < n; v += 8) {
-				zint_norm_zero_x8(xx + kk + v, xlen, n, tmp);
-			}
-#endif // NTRUGEN_AVX2
-			for (; v < n; v ++) {
-				zint_norm_zero(xx + kk + v, xlen, n, tmp);
+			for (size_t j = 0; j < n; j ++) {
+				zint_norm_zero(xx + kk + j, xlen, n, tmp);
 			}
 			kk += n * xlen;
 		}
 	}
 }
 
-/* see ng_inner.h */
+#if FNDSA_AVX2
+TARGET_AVX2
+void
+avx2_zint_rebuild_CRT(uint32_t *restrict xx, size_t xlen, size_t n,
+	size_t num_sets, int normalize_signed, uint32_t *restrict tmp)
+{
+	size_t uu = 0;
+	tmp[0] = PRIMES[0].p;
+	for (size_t i = 1; i < xlen; i ++) {
+		/*
+		 * At the entry of each loop iteration:
+		 *  - the first i words of each array have been
+		 *    reassembled;
+		 *  - the first i words of tmp[] contains the
+		 * product of the prime moduli processed so far.
+		 *
+		 * We call 'q' the product of all previous primes.
+		 */
+		uint32_t p = PRIMES[i].p;
+		uint32_t p0i = PRIMES[i].p0i;
+		uint32_t R2 = PRIMES[i].R2;
+		uint32_t s = PRIMES[i].s;
+		__m256i yp = _mm256_set1_epi32(p);
+		__m256i yp0i = _mm256_set1_epi32(p0i);
+		__m256i yR2 = _mm256_set1_epi32(R2);
+		__m256i ys = _mm256_set1_epi32(s);
+		uu += n;
+		size_t kk = 0;
+		for (size_t k = 0; k < num_sets; k ++) {
+			size_t j = 0;
+			for (; (j + 7) < n; j += 8) {
+				__m256i y1 = _mm256_loadu_si256(
+					(__m256i *)(xx + kk + uu + j));
+				__m256i y2 = avx2_zint_mod_small_unsigned_x8(
+					xx + kk + j, i, n, yp, yp0i, yR2);
+				__m256i yr = mp_mmul_x8(ys,
+					mp_sub_x8(y1, y2, yp), yp, yp0i);
+				avx2_zint_add_mul_small_x8(
+					xx + kk + j, i, n, tmp, yr);
+			}
+			for (; j < n; j ++) {
+				/*
+				 * xp = the integer x modulo the prime p for
+				 *      this iteration
+				 * xq = (x mod q) mod p
+				 */
+				uint32_t xp = xx[kk + j + uu];
+				uint32_t xq = zint_mod_small_unsigned(
+					xx + kk + j, i, n, p, p0i, R2);
+
+				/*
+				 * New value is:
+				 *   (x mod q) + q*(s*(xp - xq) mod p)
+				 */
+				uint32_t xr = mp_mmul(
+					s, mp_sub(xp, xq, p), p, p0i);
+				zint_add_mul_small(xx + kk + j, i, n, tmp, xr);
+			}
+			kk += n * xlen;
+		}
+
+		/*
+		 * Update product of primes in tmp[].
+		 */
+		tmp[i] = zint_mul_small(tmp, i, p);
+	}
+
+	/*
+	 * Normalize the reconstructed values around 0.
+	 */
+	if (normalize_signed) {
+		size_t kk = 0;
+		for (size_t k = 0; k < num_sets; k ++) {
+			size_t j = 0;
+			for (; (j + 7) < n; j += 8) {
+				zint_norm_zero_x8(xx + kk + j, xlen, n, tmp);
+			}
+			for (; j < n; j ++) {
+				zint_norm_zero(xx + kk + j, xlen, n, tmp);
+			}
+			kk += n * xlen;
+		}
+	}
+}
+#endif
+
+/* see kgen_inner.h */
 void
 zint_negate(uint32_t *a, size_t len, uint32_t ctl)
 {
 	/*
-	 * If ctl = 1 then we flip the bits of a by XORing with
+	 * If ctl = 0xFFFFFFFF then we flip the bits of a by XORing with
 	 * 0x7FFFFFFF, and we add 1 to the value. If ctl = 0 then we XOR
 	 * with 0 and add 0, which leaves the value unchanged.
 	 */
-	uint32_t cc = ctl;
-	uint32_t m = -ctl >> 1;
-	for (size_t u = 0; u < len; u ++) {
+	uint32_t cc = -ctl;
+	uint32_t m = ctl >> 1;
+	for (size_t i = 0; i < len; i ++) {
 		uint32_t aw;
 
-		aw = a[u];
+		aw = a[i];
 		aw = (aw ^ m) + cc;
-		a[u] = aw & 0x7FFFFFFF;
+		a[i] = aw & 0x7FFFFFFF;
 		cc = aw >> 31;
 	}
 }
@@ -395,17 +432,17 @@ zint_co_reduce(uint32_t *restrict a, uint32_t *restrict b, size_t len,
 {
 	int64_t cca = 0;
 	int64_t ccb = 0;
-	for (size_t u = 0; u < len; u ++) {
+	for (size_t i = 0; i < len; i ++) {
 		uint32_t wa, wb;
 		uint64_t za, zb;
 
-		wa = a[u];
-		wb = b[u];
+		wa = a[i];
+		wb = b[i];
 		za = wa * (uint64_t)xa + wb * (uint64_t)xb + (uint64_t)cca;
 		zb = wa * (uint64_t)ya + wb * (uint64_t)yb + (uint64_t)ccb;
-		if (u > 0) {
-			a[u - 1] = (uint32_t)za & 0x7FFFFFFF;
-			b[u - 1] = (uint32_t)zb & 0x7FFFFFFF;
+		if (i > 0) {
+			a[i - 1] = (uint32_t)za & 0x7FFFFFFF;
+			b[i - 1] = (uint32_t)zb & 0x7FFFFFFF;
 		}
 		cca = *(int64_t *)&za >> 31;
 		ccb = *(int64_t *)&zb >> 31;
@@ -413,11 +450,11 @@ zint_co_reduce(uint32_t *restrict a, uint32_t *restrict b, size_t len,
 	a[len - 1] = (uint32_t)cca & 0x7FFFFFFF;
 	b[len - 1] = (uint32_t)ccb & 0x7FFFFFFF;
 
-	uint32_t nega = (uint32_t)((uint64_t)cca >> 63);
-	uint32_t negb = (uint32_t)((uint64_t)ccb >> 63);
+	uint32_t nega = (uint32_t)(cca >> 63);
+	uint32_t negb = (uint32_t)(ccb >> 63);
 	zint_negate(a, len, nega);
 	zint_negate(b, len, negb);
-	return nega | (negb << 1);
+	return -nega | (-negb << 1);
 }
 
 /*
@@ -441,8 +478,8 @@ zint_finish_mod(uint32_t *restrict a, const uint32_t *restrict m,
 	 * value less than 2^31 since a < 2*m.
 	 */
 	uint32_t cc = 0;
-	for (size_t u = 0; u < len; u ++) {
-		cc = (a[u] - m[u] - cc) >> 31;
+	for (size_t i = 0; i < len; i ++) {
+		cc = (a[i] - m[i] - cc) >> 31;
 	}
 
 	/*
@@ -457,10 +494,10 @@ zint_finish_mod(uint32_t *restrict a, const uint32_t *restrict m,
 	uint32_t xm = -neg >> 1;
 	uint32_t ym = -(neg | (1 - cc));
 	cc = neg;
-	for (size_t u = 0; u < len; u ++) {
-		uint32_t mw = (m[u] ^ xm) & ym;
-		uint32_t aw = a[u] - mw - cc;
-		a[u] = aw & 0x7FFFFFFF;
+	for (size_t i = 0; i < len; i ++) {
+		uint32_t mw = (m[i] ^ xm) & ym;
+		uint32_t aw = a[i] - mw - cc;
+		a[i] = aw & 0x7FFFFFFF;
 		cc = aw >> 31;
 	}
 }
@@ -484,16 +521,16 @@ zint_co_reduce_mod(uint32_t *restrict a, uint32_t *restrict b,
 		& 0x7FFFFFFF;
 	uint32_t fb = ((a[0] * (uint32_t)ya + b[0] * (uint32_t)yb) * m0i)
 		& 0x7FFFFFFF;
-	for (size_t u = 0; u < len; u ++) {
-		uint32_t wa = a[u];
-		uint32_t wb = b[u];
+	for (size_t i = 0; i < len; i ++) {
+		uint32_t wa = a[i];
+		uint32_t wb = b[i];
 		uint64_t za = wa * (uint64_t)xa + wb * (uint64_t)xb
-			+ m[u] * (uint64_t)fa + (uint64_t)cca;
+			+ m[i] * (uint64_t)fa + (uint64_t)cca;
 		uint64_t zb = wa * (uint64_t)ya + wb * (uint64_t)yb
-			+ m[u] * (uint64_t)fb + (uint64_t)ccb;
-		if (u > 0) {
-			a[u - 1] = (uint32_t)za & 0x7FFFFFFF;
-			b[u - 1] = (uint32_t)zb & 0x7FFFFFFF;
+			+ m[i] * (uint64_t)fb + (uint64_t)ccb;
+		if (i > 0) {
+			a[i - 1] = (uint32_t)za & 0x7FFFFFFF;
+			b[i - 1] = (uint32_t)zb & 0x7FFFFFFF;
 		}
 		cca = *(int64_t *)&za >> 31;
 		ccb = *(int64_t *)&zb >> 31;
@@ -527,7 +564,7 @@ mp_ninv31(uint32_t x)
 	return (-y) & 0x7FFFFFFF;
 }
 
-/* see ng_inner.h */
+/* see kgen_inner.h */
 int
 zint_bezout(uint32_t *restrict u, uint32_t *restrict v,
 	const uint32_t *restrict x, const uint32_t *restrict y,
@@ -596,7 +633,7 @@ zint_bezout(uint32_t *restrict u, uint32_t *restrict v,
 	 * Each input operand may be as large as 31*len bits, and we
 	 * reduce the total length by at least 31 bits at each iteration.
 	 */
-	for (uint32_t num = 62 * (uint32_t)len + 31; num >= 30; num -= 31) {
+	for (uint32_t num = 62 * (uint32_t)len + 31; num >= 31; num -= 31) {
 		/*
 		 * Extract the top 32 bits of a and b: if j is such that:
 		 *   2^(j-1) <= max(a,b) < 2^j
@@ -726,7 +763,7 @@ zint_bezout(uint32_t *restrict u, uint32_t *restrict v,
 	return 1 - ((r | -r) >> 31);
 }
 
-/* see ng_inner.h */
+/* see kgen_inner.h */
 void
 zint_add_scaled_mul_small(uint32_t *restrict x, size_t xlen,
 	const uint32_t *restrict y, size_t ylen, size_t stride,
@@ -740,7 +777,7 @@ zint_add_scaled_mul_small(uint32_t *restrict x, size_t xlen,
 	uint32_t tw = 0;
 	int32_t cc = 0;
 	x += sch * stride;
-	for (size_t u = sch; u < xlen; u ++) {
+	for (size_t i = sch; i < xlen; i ++) {
 		/*
 		 * Get the next word of (2^sc)*y.
 		 */
@@ -771,7 +808,7 @@ zint_add_scaled_mul_small(uint32_t *restrict x, size_t xlen,
 	}
 }
 
-/* see ng_inner.h */
+/* see kgen_inner.h */
 void
 zint_sub_scaled(uint32_t *restrict x, size_t xlen,
 	const uint32_t *restrict y, size_t ylen, size_t stride,
@@ -785,7 +822,7 @@ zint_sub_scaled(uint32_t *restrict x, size_t xlen,
 	uint32_t tw = 0;
 	int32_t cc = 0;
 	x += sch * stride;
-	for (size_t u = sch; u < xlen; u ++) {
+	for (size_t i = sch; i < xlen; i ++) {
 		/*
 		 * Get the next word of (2^sc)*y.
 		 */

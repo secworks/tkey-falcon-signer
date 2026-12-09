@@ -11,6 +11,8 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
+	"time"
 
 	"github.com/tillitis/tkeyclient"
 )
@@ -109,7 +111,7 @@ func (s *session) timings() (uint32, uint32, error) {
 	return binary.LittleEndian.Uint32(data[:4]), binary.LittleEndian.Uint32(data[4:8]), nil
 }
 
-func run(port, app string, use func(*session, []byte) error) error {
+func run(port, app, benchmark string, use func(*session, []byte) error) error {
 	tkeyclient.SilenceLogging()
 	device := tkeyclient.New()
 	if err := device.Connect(port, tkeyclient.NoRemoteClose()); err != nil {
@@ -122,15 +124,19 @@ func run(port, app string, use func(*session, []byte) error) error {
 		return fmt.Errorf("probe TKey firmware: %w", err)
 	}
 	if firmwareActive {
-		log.Print("Loading the Falcon app onto the TKey")
+		log.Printf("Loading %s onto the TKey", app)
 		if err := device.LoadAppFromFile(app, nil); err != nil {
-			return fmt.Errorf("load Falcon app: %w", err)
+			return fmt.Errorf("load TKey app: %w", err)
 		}
-		log.Print("Falcon app loaded and started. The LED is yellow during key generation")
+		log.Print("TKey app loaded. The LED is yellow during key generation")
 	} else {
-		log.Print("An app is already running on the TKey. Checking the Falcon app version")
+		log.Print("An app is already running on the TKey. Checking its identity")
 	}
-	device.SetReadTimeoutNoErr(120)
+	if benchmark != "" {
+		device.SetReadTimeoutNoErr(300)
+	} else {
+		device.SetReadTimeoutNoErr(120)
+	}
 	s := session{device: device}
 	if err := s.send(0x09, tkeyclient.CmdLen1, nil); err != nil {
 		return fmt.Errorf("request app identity: %w", err)
@@ -139,10 +145,13 @@ func run(port, app string, use func(*session, []byte) error) error {
 	if err != nil {
 		return fmt.Errorf("read app identity: %w", err)
 	}
-	if string(identity[:8]) != "tk1 flcn" || binary.LittleEndian.Uint32(identity[8:12]) != 2 {
+	if benchmark != "" {
+		return runBenchmark(&s, identity, benchmark)
+	}
+	if string(identity[:8]) != "tk1 flcn" || binary.LittleEndian.Uint32(identity[8:12]) != 4 {
 		return fmt.Errorf("unexpected app identity %q version %d; reconnect the TKey to load build/tkey-falcon-signer.bin", identity[:8], binary.LittleEndian.Uint32(identity[8:12]))
 	}
-	log.Print("Falcon app ready (flcn version 2)")
+	log.Print("Falcon-512 app ready (flcn version 4)")
 	keygenMS, _, err := s.timings()
 	if err != nil {
 		return fmt.Errorf("read key generation time: %w", err)
@@ -336,12 +345,57 @@ func signInputs(s *session, key []byte, publicKeyPath string, paths []string, st
 	return nil
 }
 
+// Read and report one benchmark batch. Timing takes place entirely on the device.
+func runBenchmark(s *session, identity []byte, variant string) error {
+	if len(identity) < 12 || string(identity[:8]) != "tk1 nbnc" ||
+		binary.LittleEndian.Uint32(identity[8:12]) != 1 {
+		return fmt.Errorf("unexpected benchmark app identity, reconnect the TKey to load %s", variant)
+	}
+
+	if err := s.send(0x0d, tkeyclient.CmdLen1, nil); err != nil {
+		return fmt.Errorf("start signing benchmark: %w", err)
+	}
+	data, err := s.read(0x0e, tkeyclient.CmdLen32)
+	if err != nil {
+		return fmt.Errorf("read signing benchmark: %w", err)
+	}
+	if len(data) != 31 || data[0] != 0 || data[1] != 7 || data[2] != 128 {
+		return fmt.Errorf("benchmark failed or returned an invalid response")
+	}
+	samples := make([]uint32, data[1])
+	for i := range samples {
+		start := 3 + 4*i
+		samples[i] = binary.LittleEndian.Uint32(data[start : start+4])
+	}
+	fmt.Printf("%s: %d signatures of %d bytes\n", variant, len(samples), data[2])
+	fmt.Printf("Per signature (ms): %v\n", samples)
+	slices.Sort(samples)
+	fmt.Printf("Median %d ms, min %d ms, max %d ms\n",
+		samples[len(samples)/2], samples[0], samples[len(samples)-1])
+	return nil
+}
+
+// timestampWriter prefixes each log entry with a local date and time.
+type timestampWriter struct {
+	output io.Writer
+}
+
+func (w timestampWriter) Write(message []byte) (int, error) {
+	prefix := time.Now().Format(time.DateTime) + " "
+	written, err := fmt.Fprintf(w.output, "%s%s", prefix, message)
+	return max(0, written-len(prefix)), err
+}
+
 func main() {
+	log.SetFlags(0)
+	log.SetOutput(timestampWriter{output: os.Stderr})
+
 	port := flag.String("port", "", "TKey serial port")
 	app := flag.String("app", "build/tkey-falcon-signer.bin", "Falcon device app image")
 	publicKey := flag.String("public-key", "falcon-public.key", "file for the raw Falcon public key")
 	publicKeyFormat := flag.String("public-key-format", "raw", "public key file format: raw or hex")
 	signatureFormat := flag.String("signature-format", "raw", "signature file format: raw or hex")
+	benchmark := flag.String("benchmark", "", "run the fndsa device signing benchmark")
 	self := flag.Bool("self-test", false, "run the hardware self-test instead of signing files")
 	loadOnly := flag.Bool("load-only", false, "load or check the Falcon app, then exit")
 	verifier := flag.String("verifier", "build/verify-hardware", "host verification executable for the self-test")
@@ -349,11 +403,21 @@ func main() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: falcon-sign [options] INPUT [INPUT ...]")
 		fmt.Fprintln(flag.CommandLine.Output(), "       falcon-sign [options] -self-test")
 		fmt.Fprintln(flag.CommandLine.Output(), "       falcon-sign [options] -load-only")
+		fmt.Fprintln(flag.CommandLine.Output(), "       falcon-sign [options] -benchmark fndsa")
 		fmt.Fprintln(flag.CommandLine.Output(), "Use - to sign standard input and write stdin.sig.")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if (*self && *loadOnly) || (!*self && !*loadOnly && flag.NArg() == 0) || ((*self || *loadOnly) && flag.NArg() != 0) {
+	if *benchmark != "" {
+		if *benchmark != "fndsa" || *self || *loadOnly || flag.NArg() != 0 {
+			flag.Usage()
+			os.Exit(2)
+		}
+		if *app == "build/tkey-falcon-signer.bin" {
+			*app = "build/benchmark-" + *benchmark + ".bin"
+		}
+	} else if (*self && *loadOnly) || (!*self && !*loadOnly && flag.NArg() == 0) ||
+		((*self || *loadOnly) && flag.NArg() != 0) {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -361,7 +425,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*port, *app, func(s *session, key []byte) error {
+	if err := run(*port, *app, *benchmark, func(s *session, key []byte) error {
 		if *loadOnly {
 			return nil
 		}
