@@ -5,30 +5,62 @@ The Tillitis TKey device app uses Thomas Pornin's
 for key generation and signing. The integration uses Falcon-512 message
 hashing and exports standard padded Falcon-512 signatures (666 bytes)
 and Falcon-512 public keys (897 bytes).
-It derives the key pair from the TKey's CDI at startup. Each signature
-requires a touch within 30 seconds and a fresh seed from the device TRNG.
-The app accepts raw messages of 1–4,096 bytes.
+The app derives its key pair from the TKey's CDI at startup. Each signing
+operation requires a touch within 30 seconds and seeds SHAKE256 with fresh
+randomness from the device's TRNG. The app accepts raw messages of
+1–4,096 bytes.
 
-After key generation, the app reuses its startup-only code and tables for
-the message buffer and signing workspace. The Execution Monitor blocks
-instruction fetches from that region. The RV32 build keeps the FFT roots
-needed for key generation up to degree 512. The linker reserves at least
-8 KiB for the stack.
+The message limit and commands come from
+[tkey-device-signer](https://github.com/tillitis/tkey-device-signer).
+The device app structure and multipart responses come from
+[tkey-pq-device-signer at 4c769aa](https://github.com/tillitis/tkey-pq-device-signer/tree/4c769aa51657ff824397f289c347ae5eebfb646f).
+The original signing library was Daniel De Almeida Braga's
+[fixed-point-c at ad1e5bf](https://github.com/fixed-point-fndsa/fixed-point-c/tree/ad1e5bf7714d53230ad457364db8a46a1b459c94).
 
-The earlier Falcon-512 implementation used
-[fixed-point-c](https://github.com/fixed-point-fndsa/fixed-point-c) by
-Daniel De Almeida Braga. In a physical TKey benchmark of seven signings
-of a 128-byte message per implementation, median signing time dropped
-from 14.071 seconds to 6.339 seconds with Pornin's core, a 2.22× speedup.
-The device measured signing time without waiting for touch.
+Falcon-512 is classified in **NIST post-quantum security category 1**,
+which uses AES-128 key search as its reference.
+[NIST NCCoE comparison of post-quantum signature schemes](https://csrc.nist.gov/csrc/media/Presentations/2024/panel-nccoe-interoperability-and-performance/images-media/panel-nccoe-interoperability-and-performance-pqc2024.pdf)
 
-In a separate end-to-end self-test of the regular app on a physical TKey,
-key generation took 18.528 seconds and signing took 6.475 seconds.
-The independent verifier was liboqs, using its
-[`Falcon-padded-512` implementation](https://openquantumsafe.org/liboqs/algorithms/sig/falcon).
-It verified the device signature with the exported public key and the
-original message, then rejected the same signature when one bit of the
-message was changed.
+The current signing core uses 32.64 fixed-point arithmetic. The RV32
+build keeps the FFT roots needed for key generation up to degree 512.
+After key generation, the app reuses its startup-only code and tables
+for the message buffer and signing workspace. The Execution Monitor
+blocks instruction fetches from that region. The linker checks the
+memory limit and reserves at least 8 KiB for the stack.
+
+The original v1.0.0 implementation used 64.64 fixed-point arithmetic
+with Clang's 128-bit integer type. Its compact FFT table reconstructed
+the original Falcon-512 root constants exactly. Key generation used
+NTRUGEN with separate space for the polynomial `G`, and the app reused
+the RAM that held the NTRUGEN code after startup.
+
+## Status
+
+The Falcon-512 app runs on a physical TKey. In an end-to-end self-test,
+liboqs verified a signature generated after touch with the exported
+public key and the original message. It rejected the same signature
+after one bit of the message was changed.
+[liboqs Falcon-padded-512](https://openquantumsafe.org/liboqs/algorithms/sig/falcon)
+
+The app uses research prototype code and should be considered experimental.
+
+## Physical TKey results
+
+Both versions export 897-byte public keys and 666-byte padded Falcon-512
+signatures (`FALCON_SIG_PADDED`).
+
+| Measurement | v1.0.0 (2026-11-28) | v1.1.0 (2026-12-09) |
+| --- | ---: | ---: |
+| Key generation at app startup | 30,827 ms | 18,528 ms |
+| Signing on the TKey | 14,179 ms | 6,475 ms |
+
+These are single hardware self-test measurements. Signing time includes
+message hashing and Falcon computation after touch.
+
+In a separate physical TKey benchmark of seven signings of a 128-byte
+message per implementation, median signing time dropped from
+14,071 ms with the earlier library to 6,339 ms with Pornin's core,
+a 2.22× speedup. The device measured signing time without waiting for touch.
 
 ## Usage
 
