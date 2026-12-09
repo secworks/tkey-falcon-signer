@@ -34,6 +34,7 @@ help:
 	  '  hardware-client Build build/falcon-sign, the host signing client.' \
 	  '  load-tkey       Load the built app onto the detected TKey (override with PORT=...).' \
 	  '  sign INPUT...   Sign files, or piped stdin when no files are given.' \
+	  '  test-deps       Fetch and build pinned hardware-test dependencies.' \
 	  '  test-hardware   Run the signing and verification test on a physical TKey.' \
 	  '  build-qemu      Build the Falcon test ELF for QEMU.' \
 	  '  run-qemu        Build and run the Falcon tests in QEMU.' \
@@ -123,14 +124,19 @@ build/rv32-test.elf: build/tests/rv32-start.o build/tests/rv32-falcon.o \
 	  $^ -o $@
 
 GO ?= go
-TKEYCLIENT_DIR ?= ../../tmp_falcon/tkeyclient
+TKEYCLIENT_DIR ?= .deps/tkeyclient
+TKEYCLIENT_REV := 36c7cced3106878a2735f2cdf510de0012eb7f12
+OQS_SRC_DIR := .deps/liboqs
+OQS_BUILD_DIR := .deps/liboqs-build
+OQS_REV := d6f82bfb3b3b3e15e8f981045186565eeda386d7
+CMAKE ?= cmake
 PORT ?=
 SIGN_FLAGS ?=
 ifneq ($(filter sign,$(MAKECMDGOALS)),)
-SIGN_INPUTS := $(filter-out sign all help build-tkey build-qemu run-qemu test-rv32 load-tkey test-hardware test-falcon512-interop hardware-client build-benchmark build-benchmark-devices benchmark-fndsa clean,$(MAKECMDGOALS))
+SIGN_INPUTS := $(filter-out sign all help build-tkey build-qemu run-qemu test-rv32 load-tkey test-deps test-hardware test-falcon512-interop hardware-client build-benchmark build-benchmark-devices benchmark-fndsa clean,$(MAKECMDGOALS))
 endif
 
-.PHONY: load-tkey sign test-hardware hardware-client $(SIGN_INPUTS)
+.PHONY: load-tkey sign test-deps test-hardware hardware-client $(SIGN_INPUTS)
 load-tkey: build-tkey hardware-client
 	./build/falcon-sign -load-only -port "$(PORT)" -app build/$(APP_NAME).bin
 
@@ -146,6 +152,34 @@ sign: build-tkey hardware-client
 
 $(SIGN_INPUTS):
 	@:
+
+# Fetch an exact revision, preserving existing checkouts.
+define checkout-test-dependency
+	@set -eu; \
+	  if [ ! -e "$(1)" ]; then \
+	    mkdir -p "$(1)"; \
+	    git -C "$(1)" init -q; \
+	  fi; \
+	  if [ ! -e "$(1)/.git" ]; then \
+	    printf '%s\n' "Expected a Git checkout at $(1)." >&2; exit 1; \
+	  fi; \
+	  if ! git -C "$(1)" rev-parse --verify HEAD >/dev/null 2>&1; then \
+	    git -C "$(1)" fetch --depth=1 "$(2)" "$(3)"; \
+	    git -C "$(1)" checkout --detach FETCH_HEAD; \
+	  fi; \
+	  if [ "$$(git -C "$(1)" rev-parse HEAD)" != "$(3)" ]; then \
+	    printf '%s\n' "$(1) is at a different revision. Expected $(3)." >&2; exit 1; \
+	  fi
+endef
+
+test-deps:
+	$(call checkout-test-dependency,$(TKEYCLIENT_DIR),https://github.com/tillitis/tkeyclient.git,$(TKEYCLIENT_REV))
+	$(call checkout-test-dependency,$(OQS_SRC_DIR),https://github.com/open-quantum-safe/liboqs.git,$(OQS_REV))
+	$(CMAKE) -S "$(OQS_SRC_DIR)" -B "$(OQS_BUILD_DIR)" \
+	  -DOQS_MINIMAL_BUILD=SIG_falcon_padded_512 -DOQS_USE_OPENSSL=OFF \
+	  -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release
+	$(CMAKE) --build "$(OQS_BUILD_DIR)" --config Release
+	$(MAKE) hardware-client
 
 test-hardware: build-tkey build/verify-hardware hardware-client
 	@test -s build/$(APP_NAME).bin || { printf "%s\n" "Build build/$(APP_NAME).bin before running the hardware test."; exit 1; }
@@ -166,8 +200,13 @@ build/verify-hardware: tests/verify-hardware.c
 	@mkdir -p $(@D)
 	$(CC) -std=c99 -O2 -Wall -Wextra $(OQS_CFLAGS) $< $(OQS_LIBS) -o $@
 
+ifneq ($(wildcard $(OQS_BUILD_DIR)/lib/liboqs.a),)
+OQS_CFLAGS ?= -I$(OQS_BUILD_DIR)/include
+OQS_LIBS ?= $(OQS_BUILD_DIR)/lib/liboqs.a
+else
 OQS_CFLAGS ?= $(shell pkg-config --cflags liboqs)
 OQS_LIBS ?= $(shell pkg-config --libs liboqs)
+endif
 
 .PHONY: test-falcon512-interop
 test-falcon512-interop: build/falcon512-interop

@@ -133,7 +133,8 @@ measurement to derive the CDI.
 ### Host client
 
 Build the signing client with Go 1.23 or later and a local `tkeyclient`
-checkout:
+checkout. `make hardware-client` uses `.deps/tkeyclient` by default.
+To use another checkout, pass its path:
 
 ```sh
 make hardware-client TKEYCLIENT_DIR=/path/to/tkeyclient
@@ -145,9 +146,21 @@ The `sign` and `load-tkey` targets build the app and client if needed. The
 
 ## Hardware self-test
 
-Run the test from a terminal with read and write access to the serial port.
-The host verifier requires liboqs with `Falcon-padded-512` enabled, discoverable
-via `pkg-config`. Use `OQS_CFLAGS` and `OQS_LIBS` to select a local build.
+On a fresh checkout, use Git, CMake, a host C compiler and Go 1.23 or later
+to prepare the test dependencies. From the repository root, run:
+
+```sh
+make test-deps
+```
+
+This one-time network step fetches the pinned revisions of `tkeyclient`
+and liboqs into `.deps/`, builds liboqs with `Falcon-padded-512` enabled
+and builds the host client. Re-running it reuses the existing checkouts.
+The test targets use this liboqs build automatically. A system installation
+can also be selected via `pkg-config` or `OQS_CFLAGS` and `OQS_LIBS`.
+
+With the SDK set up as described above, connect TKey and run the test from
+a terminal with read and write access to the serial port.
 The client reuses a running Falcon app of the expected identity. The test reads the
 app identity and public key, then sends a message across multiple frames. The
 LED is yellow during key generation and blue when the app is ready. Touch the
@@ -156,13 +169,13 @@ public key and signature in hex. The host verifies the signature and checks
 that verification fails after changing the message.
 
 ```sh
-make test-hardware TKEYCLIENT_DIR=/path/to/tkeyclient
+make test-hardware
 ```
 
 If multiple TKeys are connected, select one with `PORT=/dev/cu.usbmodem...`.
 
-This target builds the device app, host verifier and client if needed. The
-first Go build may download client dependencies.
+This target builds the device app, host verifier and client if needed.
+After `make test-deps`, it can run offline with the same Go module cache.
 
 ### Signing benchmark on a physical TKey
 

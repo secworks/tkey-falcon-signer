@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"time"
 
 	"github.com/tillitis/tkeyclient"
 )
@@ -374,7 +375,21 @@ func runBenchmark(s *session, identity []byte, variant string) error {
 	return nil
 }
 
+// timestampWriter prefixes each log entry with a local date and time.
+type timestampWriter struct {
+	output io.Writer
+}
+
+func (w timestampWriter) Write(message []byte) (int, error) {
+	prefix := time.Now().Format(time.DateTime) + " "
+	written, err := fmt.Fprintf(w.output, "%s%s", prefix, message)
+	return max(0, written-len(prefix)), err
+}
+
 func main() {
+	log.SetFlags(0)
+	log.SetOutput(timestampWriter{output: os.Stderr})
+
 	port := flag.String("port", "", "TKey serial port")
 	app := flag.String("app", "build/tkey-falcon-signer.bin", "Falcon device app image")
 	publicKey := flag.String("public-key", "falcon-public.key", "file for the raw Falcon public key")
