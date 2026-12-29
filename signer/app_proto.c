@@ -63,11 +63,6 @@ void appreply(struct frame_header hdr, enum appcmd rspcode, const uint8_t *buf) 
         nbytes = 32;
         break;
 
-    case RSP_GET_FIRMWARE_HASH:
-        len = LEN_128;
-        nbytes = 128;
-        break;
-
     default:
         debug_puts("appreply(): Unknown response code: ");
         debug_puthex(rspcode);

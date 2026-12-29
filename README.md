@@ -133,6 +133,11 @@ reuse the compatible app already running on the TKey.
 To load the device app from your own client, use
 `tkeyclient.LoadAppFromFile` with the TKey in loader mode.
 
+The device app's local `crypto_wipe()` function is adapted from
+[Monocypher 4.0.2 by Loup Vaillant](https://github.com/tillitis/tkey-libs/blob/2e64cb328faf461ab16e642a72ec46e35f305bf9/monocypher/monocypher.c#L163-L167).
+The upstream file is dual-licensed under BSD-2-Clause or CC0-1.0.
+This copy uses [BSD-2-Clause](LICENSE).
+
 ## Build
 
 ### Physical TKey
@@ -148,7 +153,7 @@ From the repository root, clone and build the verified SDK revision:
 ```sh
 git clone https://github.com/tillitis/tkey-libs.git .deps/tkey-libs
 git -C .deps/tkey-libs checkout --detach a86ca6b4c9b24eedceb90c90b3a1ccdd9d59e44c
-make -C .deps/tkey-libs libcrt0.a libcommon.a libmonocypher.a
+make -C .deps/tkey-libs libcrt0.a libcommon.a
 ```
 
 Plain `make` looks for `tkey-libs` at `../tkey-libs`. To use the above
@@ -266,7 +271,6 @@ Pornin's signing core. Use a padded Falcon-512 verifier such as liboqs
 | Load message chunk | `0x05` | 128 bytes | `0x06`, status in a 4-byte frame |
 | Sign | `0x07` | 1 byte | `0x08`, six 128-byte frames on success |
 | Get name and version | `0x09` | 1 byte | `0x0a`, name and version in a 32-byte frame |
-| Get ROM firmware hash | `0x0b` | 32 bytes | `0x0c`, status followed by SHA-512 in a 128-byte frame |
 | Get timings | `0x0d` | 1 byte | `0x0e`, two 32-bit little-endian timings in a 32-byte frame |
 
 Frame sizes in the table count the command byte and payload. The TKey frame

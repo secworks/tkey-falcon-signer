@@ -56,16 +56,15 @@ build/%.o: %.c
 build/signer/main.o build/signer/app_proto.o: DEVICE_FLAGS += -I$(LIBDIR)/include -I$(LIBDIR)
 build/signer/main.o build/signer/app_proto.o: | check-tkey-headers
 check-tkey-headers:
-	@test -f "$(LIBDIR)/include/tkey/io.h" && \
-	  test -f "$(LIBDIR)/monocypher/monocypher-ed25519.h" || { \
+	@test -f "$(LIBDIR)/include/tkey/io.h" || { \
 	    printf '%s\n' "Required tkey-libs headers are missing from '$(LIBDIR)'." \
 	      "Set LIBDIR to a built tkey-libs checkout in config.mk or on the make command line." >&2; \
 	    exit 1; \
 	  }
 
-build/$(APP_NAME).elf: $(DEVICE_OBJ) signer/app.lds $(LIBDIR)/libcrt0.a $(LIBDIR)/libcommon.a $(LIBDIR)/libmonocypher.a
+build/$(APP_NAME).elf: $(DEVICE_OBJ) signer/app.lds $(LIBDIR)/libcrt0.a $(LIBDIR)/libcommon.a
 	$(CC) $(TARGET) -fuse-ld=lld -nostdlib -Wl,--gc-sections,-Map,build/app.map \
-	  -T signer/app.lds -L $(LIBDIR) $(DEVICE_OBJ) -lcrt0 -lcommon -lmonocypher -o $@
+	  -T signer/app.lds -L $(LIBDIR) $(DEVICE_OBJ) -lcrt0 -lcommon -o $@
 
 build/$(APP_NAME).bin: build/$(APP_NAME).elf
 	$(OBJCOPY) -O binary $< $@
