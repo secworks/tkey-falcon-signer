@@ -133,6 +133,11 @@ reuse the compatible app already running on the TKey.
 To load the device app from your own client, use
 `tkeyclient.LoadAppFromFile` with the TKey in loader mode.
 
+The device app's local `crypto_wipe()` function is adapted from
+[Monocypher 4.0.2 by Loup Vaillant](https://github.com/tillitis/tkey-libs/blob/2e64cb328faf461ab16e642a72ec46e35f305bf9/monocypher/monocypher.c#L163-L167).
+The upstream file is dual-licensed under BSD-2-Clause or CC0-1.0.
+This copy uses [BSD-2-Clause](LICENSE).
+
 ## Build
 
 ### Physical TKey
@@ -148,7 +153,7 @@ From the repository root, clone and build the verified SDK revision:
 ```sh
 git clone https://github.com/tillitis/tkey-libs.git .deps/tkey-libs
 git -C .deps/tkey-libs checkout --detach a86ca6b4c9b24eedceb90c90b3a1ccdd9d59e44c
-make -C .deps/tkey-libs libcrt0.a libcommon.a libmonocypher.a
+make -C .deps/tkey-libs libcrt0.a libcommon.a
 ```
 
 Plain `make` looks for `tkey-libs` at `../tkey-libs`. To use the above

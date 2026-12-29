@@ -4,7 +4,6 @@
 // Padded Falcon-512 TKey device app and signing protocol.
 
 #include "fndsa.h"
-#include <monocypher/monocypher.h>
 #include <stdbool.h>
 #include <string.h>
 #include <tkey/assert.h>
@@ -116,6 +115,20 @@ struct packet {
     struct frame_header hdr;      // Framing Protocol header
     uint8_t cmd[CMDLEN_MAXBYTES]; // Application level protocol
 };
+
+// Copied from and adapted from crypto_wipe() in Monocypher 4.0.2 by Loup Vaillant.
+// SPDX-SnippetBegin
+// SPDX-SnippetCopyrightText: 2017-2020 Loup Vaillant
+// SPDX-License-Identifier: BSD-2-Clause
+// Zero sensitive data through volatile stores so the compiler retains them.
+static void crypto_wipe(void *secret, size_t size) {
+    volatile uint8_t *bytes = secret;
+
+    for (size_t i = 0; i < size; i++) {
+        bytes[i] = 0;
+    }
+}
+// SPDX-SnippetEnd
 
 // Clear the staged message and return the transfer counters to zero.
 static void wipe_context(struct context *ctx) {
