@@ -266,7 +266,6 @@ Pornin's signing core. Use a padded Falcon-512 verifier such as liboqs
 | Load message chunk | `0x05` | 128 bytes | `0x06`, status in a 4-byte frame |
 | Sign | `0x07` | 1 byte | `0x08`, six 128-byte frames on success |
 | Get name and version | `0x09` | 1 byte | `0x0a`, name and version in a 32-byte frame |
-| Get ROM firmware hash | `0x0b` | 32 bytes | `0x0c`, status followed by SHA-512 in a 128-byte frame |
 | Get timings | `0x0d` | 1 byte | `0x0e`, two 32-bit little-endian timings in a 32-byte frame |
 
 Frame sizes in the table count the command byte and payload. The TKey frame

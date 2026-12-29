@@ -57,7 +57,7 @@ build/signer/main.o build/signer/app_proto.o: DEVICE_FLAGS += -I$(LIBDIR)/includ
 build/signer/main.o build/signer/app_proto.o: | check-tkey-headers
 check-tkey-headers:
 	@test -f "$(LIBDIR)/include/tkey/io.h" && \
-	  test -f "$(LIBDIR)/monocypher/monocypher-ed25519.h" || { \
+	  test -f "$(LIBDIR)/monocypher/monocypher.h" || { \
 	    printf '%s\n' "Required tkey-libs headers are missing from '$(LIBDIR)'." \
 	      "Set LIBDIR to a built tkey-libs checkout in config.mk or on the make command line." >&2; \
 	    exit 1; \
