@@ -172,3 +172,15 @@ func TestRunBenchmark(t *testing.T) {
 		t.Fatal("expected rejection of the regular device app")
 	}
 }
+
+func TestSignerUSS(t *testing.T) {
+	t.Parallel()
+	const prefix = "tkey-falcon-signer:v1:falcon-padded-512\x00"
+	if got := signerUSS(nil); string(got) != prefix {
+		t.Errorf("without user USS: got %q, want %q", got, prefix)
+	}
+	const userUSS = "user\x00USS\n\xff"
+	if got := signerUSS([]byte(userUSS)); string(got) != prefix+userUSS {
+		t.Errorf("with user USS: got %q, want %q", got, prefix+userUSS)
+	}
+}

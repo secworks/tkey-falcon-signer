@@ -130,6 +130,18 @@ Messages piped through standard input are also limited to 1–4,096 bytes.
 The client loads the device app if the TKey is in loader mode. It can also
 reuse the compatible app already running on the TKey.
 
+When loading the app, the client always supplies a USS starting with
+`tkey-falcon-signer:v1:falcon-padded-512` followed by a NUL byte (`0x00`).
+Use `-uss-file FILE` to append raw user USS bytes, or `-uss-file -` to read
+them from stdin. When signing a message from stdin, supply the USS from
+a file. The TKey client library hashes the full byte sequence with
+BLAKE2s and sends the digest to the firmware.
+
+If an older client loaded the app without the prefix, the running app
+continues to use the key it derived at that load. To use the prefix or
+change the user USS, unplug and reconnect the TKey, then run the client
+to load the app again.
+
 To load the device app from your own client, use
 `tkeyclient.LoadAppFromFile` with the TKey in loader mode.
 
