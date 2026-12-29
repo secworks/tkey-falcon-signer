@@ -111,7 +111,13 @@ func (s *session) timings() (uint32, uint32, error) {
 	return binary.LittleEndian.Uint32(data[:4]), binary.LittleEndian.Uint32(data[4:8]), nil
 }
 
-func run(port, app, benchmark string, use func(*session, []byte) error) error {
+// signerUSS adds the optional raw user USS to the fixed signing prefix.
+func signerUSS(userUSS []byte) []byte {
+	const prefix = "tkey-falcon-signer:v1:falcon-padded-512\x00"
+	return append([]byte(prefix), userUSS...)
+}
+
+func run(port, app, benchmark, ussFile string, use func(*session, []byte) error) error {
 	tkeyclient.SilenceLogging()
 	device := tkeyclient.New()
 	if err := device.Connect(port, tkeyclient.NoRemoteClose()); err != nil {
@@ -125,7 +131,23 @@ func run(port, app, benchmark string, use func(*session, []byte) error) error {
 	}
 	if firmwareActive {
 		log.Printf("Loading %s onto the TKey", app)
-		if err := device.LoadAppFromFile(app, nil); err != nil {
+		var userUSS []byte
+		switch ussFile {
+		case "":
+		case "-":
+			userUSS, err = io.ReadAll(os.Stdin)
+		default:
+			userUSS, err = os.ReadFile(ussFile)
+		}
+		if err != nil {
+			clear(userUSS)
+			return fmt.Errorf("read USS: %w", err)
+		}
+		uss := signerUSS(userUSS)
+		clear(userUSS)
+		err = device.LoadAppFromFile(app, uss)
+		clear(uss)
+		if err != nil {
 			return fmt.Errorf("load TKey app: %w", err)
 		}
 		log.Print("TKey app loaded. The LED is yellow during key generation")
@@ -399,6 +421,7 @@ func main() {
 	self := flag.Bool("self-test", false, "run the hardware self-test instead of signing files")
 	loadOnly := flag.Bool("load-only", false, "load or check the Falcon app, then exit")
 	verifier := flag.String("verifier", "build/verify-hardware", "host verification executable for the self-test")
+	ussFile := flag.String("uss-file", "", "append raw USS bytes at app load (FILE or - for stdin)")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: falcon-sign [options] INPUT [INPUT ...]")
 		fmt.Fprintln(flag.CommandLine.Output(), "       falcon-sign [options] -self-test")
@@ -425,7 +448,14 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*port, *app, *benchmark, func(s *session, key []byte) error {
+	if *ussFile == "-" {
+		for _, path := range flag.Args() {
+			if path == "-" {
+				log.Fatal("use a file for the USS or the message when the other is read from stdin")
+			}
+		}
+	}
+	if err := run(*port, *app, *benchmark, *ussFile, func(s *session, key []byte) error {
 		if *loadOnly {
 			return nil
 		}
